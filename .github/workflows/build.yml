@@ -1,0 +1,151 @@
+name: Build
+
+# Tests, then cross-compiles devserver and levelconv for every OS ×
+# architecture in the matrix (one archive per target) and builds the
+# linux/amd64 + linux/arm64 server image (Dockerfile). The image is pushed to
+# ghcr.io/<owner>/sonolus-notgarupa-server as `edge` from main and as
+# <version>, <major>.<minor> and `latest` from a v* tag; a v* tag also
+# publishes the archives and their checksums as a GitHub Release.
+#
+# To cut a release:
+#   git tag -a v0.1.0 -m "v0.1.0"
+#   git push origin v0.1.0
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  NAME: sonolus-notgarupa-server
+
+jobs:
+  test:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      # the official BMS charts of levelconv/testdata/bms are not published;
+      # their tests skip
+      - run: go test -count=1 ./...
+      - run: sh -n deploy/seed.sh && sh -n deploy/entrypoint.sh
+
+  build:
+    needs: test
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          ext=""; [ "$GOOS" = windows ] && ext=".exe"
+          arch="$GOARCH"; [ "$arch" = amd64 ] && arch="x86_64"
+          archive="${NAME}_${version#v}_${GOOS}_${arch}"
+          mkdir -p dist/pkg
+          go build -trimpath -ldflags "-s -w -X main.buildVersion=$version" -o "dist/pkg/devserver$ext" ./cmd/devserver
+          go build -trimpath -ldflags "-s -w" -o "dist/pkg/levelconv$ext" ./cmd/levelconv
+          cp README.md dist/pkg/
+          if [ "$GOOS" = windows ]; then
+            (cd dist/pkg && zip -q "../$archive.zip" ./*)
+          else
+            tar -czf "dist/$archive.tar.gz" -C dist/pkg .
+          fi
+          rm -r dist/pkg
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  image:
+    needs: test
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=edge,branch=main
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -- * > checksums.txt
+          {
+            echo "### 安装"
+            echo
+            echo "Docker：见仓库 \`deploy/\`（\`docker compose up -d\`），镜像 \`ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}\`。"
+            echo
+            echo "直接运行：下载对应平台的压缩包，其中有 \`devserver\`（服务器）与 \`levelconv\`（谱面转换器），参数见压缩包内的 README。"
+          } > ../notes.md
+          prerelease=""; [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes-file ../notes.md --generate-notes $prerelease

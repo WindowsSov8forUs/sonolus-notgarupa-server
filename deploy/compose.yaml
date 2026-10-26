@@ -1,0 +1,42 @@
+# NotGarupa server. Copy this directory (compose.yaml + .env) to the host,
+# then `docker compose up -d`. Settings live in .env (see .env.example);
+# all state lives in ${NOTGARUPA_DATA:-./data}.
+#
+#   docker compose up -d                          start (the first start generates the packs)
+#   docker compose run --rm server seed && docker compose restart server
+#                                                 update the engine and the packs
+#   docker compose --profile tunnel up -d         also run the Cloudflare tunnel
+name: notgarupa
+
+services:
+  server:
+    image: ${NOTGARUPA_IMAGE:-ghcr.io/windowssov8forus/sonolus-notgarupa-server}:${NOTGARUPA_TAG:-latest}
+    build:
+      context: ..
+    ports:
+      - "${NOTGARUPA_BIND:-0.0.0.0}:${NOTGARUPA_PORT:-8080}:8080"
+    environment:
+      NOTGARUPA_SONOLUS_VERSION: ${NOTGARUPA_SONOLUS_VERSION:-1.1.4}
+      NOTGARUPA_OFFICIAL_CACHE_TTL: ${NOTGARUPA_OFFICIAL_CACHE_TTL:-168h}
+      NOTGARUPA_TEST_CACHE_TTL: ${NOTGARUPA_TEST_CACHE_TTL:-24h}
+      NOTGARUPA_ENGINE_VERSION: ${NOTGARUPA_ENGINE_VERSION:-latest}
+      NOTGARUPA_SKIN_GENERATOR_VERSION: ${NOTGARUPA_SKIN_GENERATOR_VERSION:-latest}
+      NOTGARUPA_EFFECT_GENERATOR_VERSION: ${NOTGARUPA_EFFECT_GENERATOR_VERSION:-latest}
+      NOTGARUPA_PARTICLE_GENERATOR_VERSION: ${NOTGARUPA_PARTICLE_GENERATOR_VERSION:-latest}
+      NOTGARUPA_BACKGROUND_GENERATOR_VERSION: ${NOTGARUPA_BACKGROUND_GENERATOR_VERSION:-latest}
+      NOTGARUPA_GENERATOR_JOBS: ${NOTGARUPA_GENERATOR_JOBS:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ${NOTGARUPA_DATA:-./data}:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  tunnel:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.10.3
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - server
+    restart: unless-stopped

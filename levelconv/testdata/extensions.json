@@ -1,0 +1,219 @@
+[
+ {
+  "type": "Header",
+  "data": "#HABAHIRO"
+ },
+ {
+  "type": "BPM",
+  "beat": 0,
+  "value": 120
+ },
+ {
+  "type": "SV",
+  "beat": 0,
+  "value": 2,
+  "timingGroup": "g1"
+ },
+ {
+  "type": "SV",
+  "beat": 26,
+  "value": 0.5,
+  "timingGroup": "g1"
+ },
+ {
+  "type": "Single",
+  "beat": 2,
+  "lane": 3
+ },
+ {
+  "type": "Directional",
+  "beat": 4,
+  "lane": 3,
+  "width": 1,
+  "direction": "Right"
+ },
+ {
+  "type": "Directional",
+  "beat": 6,
+  "lane": 2,
+  "width": 3,
+  "direction": "Left"
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 8,
+    "lane": 1
+   },
+   {
+    "type": "Hidden",
+    "beat": 9,
+    "lane": 3
+   },
+   {
+    "type": "Single",
+    "beat": 10,
+    "lane": 5
+   }
+  ]
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Hidden",
+    "beat": 12,
+    "lane": 2
+   },
+   {
+    "type": "Single",
+    "beat": 13,
+    "lane": 2
+   },
+   {
+    "type": "Single",
+    "beat": 14,
+    "lane": 4
+   }
+  ]
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 16,
+    "lane": 3
+   },
+   {
+    "type": "Single",
+    "beat": 17,
+    "lane": 3
+   },
+   {
+    "type": "Single",
+    "beat": 18,
+    "lane": 5
+   }
+  ]
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 20,
+    "lane": 1
+   },
+   {
+    "type": "Directional",
+    "beat": 21,
+    "lane": 2,
+    "width": 1,
+    "direction": "Right"
+   }
+  ]
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 23,
+    "lane": 5
+   },
+   {
+    "type": "Directional",
+    "beat": 24,
+    "lane": 5,
+    "width": 1,
+    "direction": "Left"
+   }
+  ],
+  "long": true
+ },
+ {
+  "type": "Flick",
+  "beat": 26,
+  "lane": 3.5
+ },
+ {
+  "type": "Single",
+  "beat": 28,
+  "lane": 3,
+  "timingGroup": "g1"
+ },
+ {
+  "type": "Skill",
+  "beat": 30,
+  "lane": 3
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 32,
+    "lane": 1
+   },
+   {
+    "type": "Single",
+    "beat": 33,
+    "lane": 3
+   },
+   {
+    "type": "Hidden",
+    "beat": 34,
+    "lane": 5
+   }
+  ]
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 36,
+    "lane": 1
+   },
+   {
+    "type": "Flick",
+    "beat": 37,
+    "lane": 3
+   }
+  ]
+ },
+ {
+  "type": "Single",
+  "beat": 38,
+  "lane": 0,
+  "width": 3
+ },
+ {
+  "type": "Slide",
+  "connections": [
+   {
+    "type": "Single",
+    "beat": 40,
+    "lane": 2
+   },
+   {
+    "type": "Single",
+    "beat": 40.5,
+    "lane": 2
+   },
+   {
+    "type": "Single",
+    "beat": 41,
+    "lane": 2
+   },
+   {
+    "type": "Single",
+    "beat": 42,
+    "lane": 6
+   }
+  ]
+ }
+]

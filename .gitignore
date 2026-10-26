@@ -1,0 +1,8 @@
+/testdata/levels/
+# official charts used by the BMS regression tests; not published
+/levelconv/testdata/bms/
+# devserver's default cache directory
+/.cache/
+# a local deployment made from deploy/
+/deploy/data/
+/deploy/.env
