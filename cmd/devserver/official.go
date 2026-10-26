@@ -68,7 +68,6 @@ type officialLevel struct {
 type official struct {
 	bd     *bestdori.Client
 	engine string
-	server *sonolusserver.Sonolus
 
 	mu     sync.RWMutex
 	cat    *bestdori.Catalog
@@ -80,10 +79,10 @@ type official struct {
 	hashes sync.Map // cache file → sha1
 }
 
-// setupOfficial replaces the server's levels with the Bestdori catalog and
-// returns the handler of the server with the /garupa/ resource routes.
-func setupOfficial(server *sonolusserver.Sonolus, engine, cacheDir string, ttl time.Duration) (http.Handler, error) {
-	o := &official{bd: bestdori.NewClient(cacheDir), engine: engine, server: server}
+// newOfficial loads the Bestdori catalog and keeps it and the disk cache
+// fresh; install adds the levels to each Sonolus server the site builds.
+func newOfficial(engine, cacheDir string, ttl time.Duration) (*official, error) {
+	o := &official{bd: bestdori.NewClient(cacheDir), engine: engine}
 	o.bd.Log = log.Printf
 	if err := o.refresh(context.Background()); err != nil {
 		return nil, err
@@ -97,6 +96,13 @@ func setupOfficial(server *sonolusserver.Sonolus, engine, cacheDir string, ttl t
 		}
 	}()
 	o.bd.Expire(ttl)
+	return o, nil
+}
+
+func (o *official) resourceRoute() string { return "/garupa/" }
+
+// install replaces the server's levels with the Bestdori catalog.
+func (o *official) install(server *sonolusserver.Sonolus) {
 	server.Title = localized("BanG Dream! Girls Band Party!", "BanG Dream! 少女乐团派对！",
 		"BanG Dream! 少女樂團派對！", "バンドリ！ ガールズバンドパーティ！")
 	server.Description = localized("BanG Dream! Girls Band Party! official level server, based on the Ex-Garupa engine",
@@ -106,11 +112,6 @@ func setupOfficial(server *sonolusserver.Sonolus, engine, cacheDir string, ttl t
 	banner := server.AddBytes(officialBannerPNG, "")
 	server.Banner = &banner
 	o.setupHandlers(server)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/garupa/", o.serveResource)
-	mux.Handle("/", server.Handler())
-	return mux, nil
 }
 
 // refresh reloads the catalog and rebuilds the level list.
@@ -384,7 +385,7 @@ func (o *official) serveResource(w http.ResponseWriter, r *http.Request) {
 // setupHandlers lists, searches and details the official levels.
 func (o *official) setupHandlers(server *sonolusserver.Sonolus) {
 	group := server.Level
-	o.setupSearch()
+	o.setupSearch(group)
 	info := server.ServerInfoHandler
 	server.ServerInfoHandler = func(ctx sonolusserver.Context) (sonolusserver.ServerInfoModel, *sonolusserver.ServerError) {
 		model, err := info(ctx)
@@ -409,7 +410,7 @@ func (o *official) setupHandlers(server *sonolusserver.Sonolus) {
 		}, nil
 	}
 	group.ListHandler = func(ctx sonolusserver.Context, search sonolusserver.FormValue, page int, cursor string) (sonolusserver.ItemListModel[sonolusserver.LevelItemModel], *sonolusserver.ServerError) {
-		levels := o.search(search)
+		levels := o.search(group, search)
 		pageCount, pageLevels := sonolusserver.PaginateItems(levels, page, 20)
 		return sonolusserver.ItemListModel[sonolusserver.LevelItemModel]{
 			PageCount: pageCount, Items: o.items(ctx, pageLevels), Searches: pickAll(group.Searches),

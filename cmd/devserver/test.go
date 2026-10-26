@@ -67,9 +67,9 @@ type testLevel struct {
 	details *ayachan.Details
 }
 
-// setupTest makes the server list the Ayachan test server's uploads and
-// returns its handler with the /ayachan/ resource routes.
-func setupTest(server *sonolusserver.Sonolus, engine, cacheDir string, ttl time.Duration) (http.Handler, error) {
+// newTest keeps the memory and disk caches of the Ayachan test server's
+// uploads; install makes each Sonolus server the site builds list them.
+func newTest(engine, cacheDir string, ttl time.Duration) *testServer {
 	t := &testServer{ay: ayachan.NewClient(), cache: bestdori.NewClient(cacheDir), engine: engine,
 		pages: map[int]testPage{}, levels: map[int]testLevel{}}
 	t.ay.Log = log.Printf
@@ -79,6 +79,13 @@ func setupTest(server *sonolusserver.Sonolus, engine, cacheDir string, ttl time.
 			t.forget()
 		}
 	}()
+	return t
+}
+
+func (t *testServer) resourceRoute() string { return "/ayachan/" }
+
+// install makes the server list the Ayachan test server's uploads.
+func (t *testServer) install(server *sonolusserver.Sonolus) {
 	server.Title = localized("Ayachan Custom Chart Test", "Ayachan 自制谱测试", "Ayachan 自製譜測試", "Ayachan 自作譜面テスト")
 	server.Description = localized("An Ayachan custom chart test server based on the Ex-Garupa engine",
 		"基于 Ex-Garupa 引擎的 Ayachan 自制谱测试服务器",
@@ -86,11 +93,6 @@ func setupTest(server *sonolusserver.Sonolus, engine, cacheDir string, ttl time.
 		"Ex-Garupa エンジンによる Ayachan 自作譜面テストサーバー")
 	server.Banner = nil
 	t.setupHandlers(server)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ayachan/", t.serveResource)
-	mux.Handle("/", server.Handler())
-	return mux, nil
 }
 
 // forget drops the expired memory caches.

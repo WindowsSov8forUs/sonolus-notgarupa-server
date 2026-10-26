@@ -2,7 +2,8 @@
 
 # The NotGarupa server image: devserver and levelconv, plus deploy/seed.sh,
 # which installs the engine and generates the resource packs from the GitHub
-# Releases into /data before the server starts (deploy/entrypoint.sh).
+# Releases into /data (before the server starts, deploy/entrypoint.sh, and on
+# demand); the server follows /data/active.json without a restart.
 
 ARG GO_VERSION=1.26.10
 ARG ALPINE_VERSION=3.24
@@ -23,9 +24,7 @@ RUN apk add --no-cache ca-certificates curl jq su-exec tzdata \
 COPY --from=build /out/ /app/
 COPY deploy/entrypoint.sh deploy/seed.sh /app/
 ENV NOTGARUPA_ADDR=:8080 \
-	NOTGARUPA_DIST=/data/engine \
-	NOTGARUPA_RESOURCES=/data/engine/resources.json \
-	NOTGARUPA_PACK=/data/packs/skin,/data/packs/effect,/data/packs/particle,/data/packs/background \
+	NOTGARUPA_ACTIVE=/data/active.json \
 	NOTGARUPA_OFFICIAL_CACHE=/data/cache/official
 VOLUME /data
 EXPOSE 8080

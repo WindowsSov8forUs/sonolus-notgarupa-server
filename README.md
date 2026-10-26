@@ -50,15 +50,24 @@ go run ./cmd/fullmusic -version 10.2.0.140 selection-master.json
 ```sh
 docker compose up -d                     # 启动；第一次启动先安装引擎、生成资源包
 docker compose logs -f server
-# 把引擎与资源包更新到 .env 指定的版本（默认最新 Release），然后重启以加载
-docker compose run --rm server seed && docker compose restart server
+docker compose run --rm server seed      # 把引擎与资源包更新到 .env 指定的版本（默认最新 Release），服务器自动切换
 docker compose --profile tunnel up -d    # 同时运行 Cloudflare 命名隧道（.env 的 CLOUDFLARE_TUNNEL_TOKEN）
 ```
 
 - 端口：服务器在容器内监听 8080，宿主的地址与端口由 `.env` 的 `NOTGARUPA_BIND`、`NOTGARUPA_PORT` 决定（默认 `0.0.0.0:8080`）。Sonolus 中添加 `http(s)://<地址>/official`、`/bestdori`、`/test`。
-- 数据：全部状态在 `NOTGARUPA_DATA`（默认 `./data`）中：`engine/`（引擎）、`packs/{skin,effect,particle,background}/`（资源包）、`cache/official/`（Bestdori 与 Ayachan 缓存）、`cache/generator/`（生成器的下载缓存）。搬迁时停止服务后复制整个部署目录即可；缓存可以不带。
-- 引擎与资源包：`seed.sh` 从各项目的 GitHub Release 下载引擎 dist（`ex-garupa-dist_<版本>.tar.gz`）与四个生成器，按 Release 的 `checksums.txt` 校验，生成资源包后替换 `data/` 中的旧版本；每个目录的 `.version` 记录 Release tag，已是所需版本的组件跳过。服务器只在启动时读取引擎与资源包，而 `seed` 在生成完成后才替换旧目录，所以更新后要立即重启（上面的一行命令），替换到重启之间只有几秒。启动时只补齐缺少的组件（`NOTGARUPA_SEED=never` 跳过），生成器运行完即退出，不常驻。第一次生成需要联网（Bestdori、官方 CDN），皮肤包约 1.3 GB，8 核约 10 分钟；内存不足时用 `NOTGARUPA_GENERATOR_JOBS` 减少并行条目数。
-- 配置：devserver 的每个参数都可以用环境变量 `NOTGARUPA_<参数名>`（大写，`-` 换成 `_`）给出，命令行优先；`-pack` 的环境变量 `NOTGARUPA_PACK` 为逗号分隔的列表。镜像已把 `-dist`、`-resources`、`-pack`、`-official-cache` 指向 `/data`。
+- 数据：全部状态在 `NOTGARUPA_DATA`（默认 `./data`）中。搬迁时停止服务后复制整个部署目录即可；`cache/` 可以不带。
+
+  | 路径 | 内容 |
+  |---|---|
+  | `active.json` | 当前使用的引擎与资源包目录（`{"engine": "engine/v0.1.0", "packs": ["packs/skin/v0.1.0", …]}`） |
+  | `engine/<tag>/` | 引擎 dist（Engine*、`resources.json`、`manifest.json`） |
+  | `packs/<类型>/<tag>/` | 资源包的 `db.json`（与 `garupa-axes.json`）；`repository` 链接到 `../../../store` |
+  | `store/` | 所有版本资源包的资源文件，按 sha1 存放，版本之间共用 |
+  | `cache/official/`、`cache/generator/` | Bestdori 与 Ayachan 缓存；生成器的下载缓存 |
+
+- 引擎与资源包：`seed.sh` 从各项目的 GitHub Release 下载引擎 dist（`ex-garupa-dist_<版本>.tar.gz`）与四个生成器，按 Release 的 `checksums.txt` 校验，生成资源包，把资源文件并入 `store/`（未改变的条目不占新空间），最后原子地替换 `active.json`。已安装的版本跳过。每种组件保留最近安装的 3 个版本（当前版本总是保留），`store/` 中不再被保留版本引用的文件随之删除。启动时只补齐 `active.json` 缺少的组件（`NOTGARUPA_SEED=never` 跳过），生成器运行完即退出，不常驻。第一次生成需要联网（Bestdori、官方 CDN），皮肤包约 1.3 GB，8 核约 10 分钟；内存不足时用 `NOTGARUPA_GENERATOR_JOBS` 减少并行条目数。同一时间只运行一个 `seed`。
+- 热更新：服务器每 5 秒（`-active-interval`）读取一次 `active.json`，内容变化时在后台加载新的引擎与资源包，检查通过（引擎引用的皮肤、背景、音效、粒子条目存在，条目提供引擎 `resources.json` 声明的全部资源名）后原子切换，进行中的请求在旧内容上完成；检查失败时继续使用当前内容并在日志中给出原因。切换后上一版引擎文件仍可下载，旧版资源包的文件在 `store/` 中保留，正在下载的客户端不受影响。收到 SIGHUP 时也重新加载（`docker compose kill -s HUP server`）。
+- 配置：devserver 的每个参数都可以用环境变量 `NOTGARUPA_<参数名>`（大写，`-` 换成 `_`）给出，命令行优先；`-pack` 的环境变量 `NOTGARUPA_PACK` 为逗号分隔的列表。镜像设置了 `NOTGARUPA_ACTIVE=/data/active.json`（`-active`，代替 `-dist`、`-resources`、`-pack`）与 `NOTGARUPA_OFFICIAL_CACHE=/data/cache/official`。
 - 镜像：`ghcr.io/windowssov8forus/sonolus-notgarupa-server`，`v*` tag 发布 `<版本>`、`<主>.<次>` 与 `latest`，main 分支为 `edge`（linux/amd64、linux/arm64）。容器以 root 启动，把 `/data` 交给 uid 10001 后降权运行；`docker stop` 时等待进行中的请求结束（最多 20 秒）。健康检查为 `/healthz`。
 - 本地构建：在 `deploy/` 中 `docker compose build`（构建上下文为仓库根目录）。
 
@@ -74,7 +83,7 @@ go run ./cmd/devserver \
   -pack ../sonolus-notgarupa-background-generator/out/pack
 ```
 
-引擎条目名为 `ex-garupa`（`-name`），标题 `Ex-Garupa`、作者 `notgarupa`，副标题为多语言的「BanG Dream! Girls Band Party! 扩展」，描述为多语言的「基于 BanG Dream! Girls Band Party! 的扩展引擎，对原有机制进行了扩充」，缩略图与音效、粒子条目相同（游戏 10.0 版图标，无 logo）。`-dist` 默认为 `../sonolus-notgarupa-engine/dist/ex-garupa`。启动时按引擎的资源名清单（`-resources`，默认 `../sonolus-notgarupa-engine/resources.json`）检查引擎使用的皮肤、音效、粒子条目与 HABAHIRO 条目，缺少的名字会打印警告。引擎默认引用的资源条目名为 `garupa-skin00-skin00-skin00`（皮肤：音符 / 方向键 / lane）、`garupa-skin00`（音效）、`garupa-skin00-skin00`（粒子：打击特效 / 方向键特效，含两种方向键特效设置，由引擎选项选择）、`garupa-skin00`（背景），可用 `-skin` 等参数覆盖。HABAHIRO 条目（`garupa-habahiro-*` 与背景 `garupa-habahiro`）不是普通皮肤：devserver 不在皮肤、粒子、背景列表中提供它们，只让 `#HABAHIRO` 关卡使用。原作中 HABAHIRO 强制音符、lane、判定、打击特效与背景，保留玩家的方向键皮肤与方向键特效，所以服务器提供配置项 `habahiroDirectional`（Sonolus 的服务器设置；skin00–04、skin_persona，选项文字为原作名称）。HABAHIRO 关卡的列表与详情按请求中的配置项指定皮肤与粒子 `garupa-habahiro-<方向键>` 和背景 `garupa-habahiro`。方向键特效设置（大 / 小）是引擎选项，每个粒子条目都同时含两种设置，不再需要服务器配置项。
+引擎条目名为 `ex-garupa`（`-name`），标题 `Ex-Garupa`、作者 `notgarupa`，副标题为多语言的「BanG Dream! Girls Band Party! 扩展」，描述为多语言的「基于 BanG Dream! Girls Band Party! 的扩展引擎，对原有机制进行了扩充」，缩略图与音效、粒子条目相同（游戏 10.0 版图标，无 logo）。`-dist` 默认为 `../sonolus-notgarupa-engine/dist/ex-garupa`。加载时检查引擎引用的皮肤、背景、音效、粒子条目是否存在，并按引擎的资源名清单（`-resources`，默认 `../sonolus-notgarupa-engine/resources.json`，空字符串跳过）检查这些条目与 HABAHIRO 条目提供的资源名；检查不通过时启动失败（重新加载时保留当前内容）。重新构建引擎或资源包后向 devserver 发送 SIGHUP（`kill -HUP <pid>`）即可重新加载，不必重启。引擎默认引用的资源条目名为 `garupa-skin00-skin00-skin00`（皮肤：音符 / 方向键 / lane）、`garupa-skin00`（音效）、`garupa-skin00-skin00`（粒子：打击特效 / 方向键特效，含两种方向键特效设置，由引擎选项选择）、`garupa-skin00`（背景），可用 `-skin` 等参数覆盖。HABAHIRO 条目（`garupa-habahiro-*` 与背景 `garupa-habahiro`）不是普通皮肤：devserver 不在皮肤、粒子、背景列表中提供它们，只让 `#HABAHIRO` 关卡使用。原作中 HABAHIRO 强制音符、lane、判定、打击特效与背景，保留玩家的方向键皮肤与方向键特效，所以服务器提供配置项 `habahiroDirectional`（Sonolus 的服务器设置；skin00–04、skin_persona，选项文字为原作名称）。HABAHIRO 关卡的列表与详情按请求中的配置项指定皮肤与粒子 `garupa-habahiro-<方向键>` 和背景 `garupa-habahiro`。方向键特效设置（大 / 小）是引擎选项，每个粒子条目都同时含两种设置，不再需要服务器配置项。
 
 ### 资源搜索
 

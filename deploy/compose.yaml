@@ -3,8 +3,8 @@
 # all state lives in ${NOTGARUPA_DATA:-./data}.
 #
 #   docker compose up -d                          start (the first start generates the packs)
-#   docker compose run --rm server seed && docker compose restart server
-#                                                 update the engine and the packs
+#   docker compose run --rm server seed           update the engine and the packs (the server
+#                                                 switches to them without a restart)
 #   docker compose --profile tunnel up -d         also run the Cloudflare tunnel
 name: notgarupa
 

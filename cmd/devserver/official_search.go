@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core"
+	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
@@ -27,8 +28,10 @@ var (
 	wordNone  = localized("None", "不指定", "不指定", "指定なし")
 )
 
-func (o *official) setupSearch() {
-	group := o.server.Level
+// levelGroup is a Sonolus server's level group.
+type levelGroup = sonolusserver.ItemGroup[sonolusserver.LevelItemModel, resource.LevelItem]
+
+func (o *official) setupSearch(group *levelGroup) {
 	o.mu.RLock()
 	cat, minLv, maxLv := o.cat, o.minLv, o.maxLv
 	o.mu.RUnlock()
@@ -85,8 +88,7 @@ func isMainBand(id int) bool {
 }
 
 // search lists the levels of a quick (keywords) or filter search.
-func (o *official) search(search sonolusserver.FormValue) []*officialLevel {
-	group := o.server.Level
+func (o *official) search(group *levelGroup, search sonolusserver.FormValue) []*officialLevel {
 	o.mu.RLock()
 	levels := o.levels
 	o.mu.RUnlock()

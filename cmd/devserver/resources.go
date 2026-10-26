@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -86,24 +86,25 @@ func packedNames(packs []string) (map[string]map[string]bool, error) {
 	return out, nil
 }
 
-// checkResources warns about resource names the engine declares (its
+// checkResources reports resource names the engine declares (its
 // resources.json) that the items it uses do not provide. The ordinary items
 // must provide the ordinary names; the #HABAHIRO items also the HABAHIRO ones.
-func checkResources(listPath string, packs []string, engine engineNames) {
+// An empty listPath skips the check.
+func checkResources(listPath string, packs []string, engine engineNames) error {
+	if listPath == "" {
+		return nil
+	}
 	raw, err := os.ReadFile(listPath)
 	if err != nil {
-		log.Printf("warning: resource list: %v (resource names not checked)", err)
-		return
+		return fmt.Errorf("resource list: %w", err)
 	}
 	var list resourceList
 	if err := json.Unmarshal(raw, &list); err != nil {
-		log.Printf("warning: resource list %s: %v", listPath, err)
-		return
+		return fmt.Errorf("resource list %s: %w", listPath, err)
 	}
 	names, err := packedNames(packs)
 	if err != nil {
-		log.Printf("warning: reading pack resources: %v", err)
-		return
+		return fmt.Errorf("reading pack resources: %w", err)
 	}
 	type check struct {
 		typ, item string
@@ -128,6 +129,7 @@ func checkResources(listPath string, packs []string, engine engineNames) {
 		}
 	}
 	sort.Slice(checks, func(i, j int) bool { return checks[i].typ+checks[i].item < checks[j].typ+checks[j].item })
+	var problems []string
 	for _, check := range checks {
 		have, ok := names[check.typ+"/"+check.item]
 		if !ok {
@@ -144,7 +146,11 @@ func checkResources(listPath string, packs []string, engine engineNames) {
 			if len(shown) > 10 {
 				shown = shown[:10]
 			}
-			log.Printf("warning: %s %q lacks %d of the %d names the engine declares: %s", check.typ, check.item, len(missing), len(check.required), strings.Join(shown, ", "))
+			problems = append(problems, fmt.Sprintf("%s %q lacks %d of the %d names the engine declares: %s", check.typ, check.item, len(missing), len(check.required), strings.Join(shown, ", ")))
 		}
 	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }

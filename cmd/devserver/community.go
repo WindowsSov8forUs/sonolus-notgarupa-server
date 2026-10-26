@@ -48,7 +48,6 @@ const (
 type community struct {
 	bd     *bestdori.Client
 	engine string
-	server *sonolusserver.Sonolus
 
 	mu    sync.Mutex
 	pages map[string]communityPage
@@ -71,10 +70,10 @@ type communityPost struct {
 	full bool
 }
 
-// setupCommunity makes the server list Bestdori's community charts and
-// returns its handler with the /community/ resource routes.
-func setupCommunity(server *sonolusserver.Sonolus, engine, cacheDir string, ttl time.Duration) (http.Handler, error) {
-	c := &community{bd: bestdori.NewClient(cacheDir), engine: engine, server: server,
+// newCommunity keeps the memory and disk caches of Bestdori's community
+// charts; install makes each Sonolus server the site builds list them.
+func newCommunity(engine, cacheDir string, ttl time.Duration) *community {
+	c := &community{bd: bestdori.NewClient(cacheDir), engine: engine,
 		pages: map[string]communityPage{}, posts: map[int]communityPost{}, data: map[int]string{}}
 	c.bd.Log = log.Printf
 	go func() {
@@ -83,6 +82,13 @@ func setupCommunity(server *sonolusserver.Sonolus, engine, cacheDir string, ttl 
 			c.forget()
 		}
 	}()
+	return c
+}
+
+func (c *community) resourceRoute() string { return "/community/" }
+
+// install makes the server list Bestdori's community charts.
+func (c *community) install(server *sonolusserver.Sonolus) {
 	server.Title = localized("Bestdori! Community Charts", "Bestdori! 社区自制谱", "Bestdori! 社群自製譜", "Bestdori! コミュニティ譜面")
 	server.Description = localized("A server for playing Bestdori! community charts, based on the Ex-Garupa engine",
 		"基于 Ex-Garupa 引擎的 Bestdori! 社区自制谱游玩服务器",
@@ -91,11 +97,6 @@ func setupCommunity(server *sonolusserver.Sonolus, engine, cacheDir string, ttl 
 	banner := server.AddBytes(bestdoriBannerPNG, "")
 	server.Banner = &banner
 	c.setupHandlers(server)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/community/", c.serveResource)
-	mux.Handle("/", server.Handler())
-	return mux, nil
 }
 
 // forget drops the expired memory caches.

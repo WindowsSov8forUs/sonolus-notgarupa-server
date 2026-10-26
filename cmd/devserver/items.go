@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core"
+	"github.com/WindowsSov8forUs/sonolus-core-go/crypto"
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
@@ -38,14 +39,18 @@ var (
 	)
 )
 
-// addEngine registers the gzipped EngineData files written by sonolus-go build.
-func addEngine(server *sonolusserver.Sonolus, dist string, names engineNames) (string, error) {
+// addEngine registers the gzipped EngineData files written by sonolus-go
+// build. It returns the item name and the files by repository hash.
+func addEngine(server *sonolusserver.Sonolus, dist string, names engineNames) (string, map[string][]byte, error) {
+	files := map[string][]byte{}
 	read := func(file string) (core.Srl, error) {
 		data, err := os.ReadFile(filepath.Join(dist, file))
 		if err != nil {
 			return core.Srl{}, err
 		}
-		return server.AddBytes(data, ""), nil
+		hash := crypto.Hash(data)
+		files[hash] = data
+		return server.AddBytes(data, hash), nil
 	}
 	item := database.DatabaseEngineItem{
 		Name: names.Name, Version: 13,
@@ -66,17 +71,17 @@ func addEngine(server *sonolusserver.Sonolus, dist string, names engineNames) (s
 		{"EngineTutorialData", &item.TutorialData},
 	} {
 		if *field.dst, err = read(field.file); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if rom, err := read("EngineRom"); err == nil {
 		item.ROM = &rom
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return "", nil, err
 	}
 	item.Thumbnail = server.AddBytes(engineThumbnailPNG, "")
 	server.Engine.Items = append(server.Engine.Items, sonolusserver.EngineItemModel{DatabaseEngineItem: item})
-	return item.Name, nil
+	return item.Name, files, nil
 }
 
 func gzipJSON(value any) ([]byte, error) {
