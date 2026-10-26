@@ -129,8 +129,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # only the archives: build-push-action also uploads a build record
       - uses: actions/download-artifact@v4
         with:
+          pattern: ${{ env.NAME }}_*
           path: dist
           merge-multiple: true
       - name: Publish release
