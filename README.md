@@ -15,6 +15,7 @@ NotGarupa 的谱面转换器与本地 Sonolus 服务器：把 GarupaEditor 的 G
 | `cmd/levelconv` | 转换器命令行 |
 | `cmd/fullmusic` | 从官方 master 重新生成全长曲列表 `levelconv/fullmusic_gen.go` |
 | `cmd/devserver` | 本地 Sonolus 服务器：引擎 + 资源包 + 测试关卡 |
+| `cmd/launcher` | 容器中运行 devserver 的常驻进程：监听端口、检测更新、零停机切换服务器版本 |
 | `Dockerfile`、`deploy/` | 服务器镜像与 Docker Compose 部署（见「Docker 部署」） |
 
 ```sh
@@ -52,6 +53,11 @@ docker compose up -d                     # 启动；第一次启动先安装引�
 docker compose logs -f server
 docker compose run --rm server seed      # 把引擎与资源包更新到 .env 指定的版本（默认最新 Release），服务器自动切换
 docker compose --profile tunnel up -d    # 同时运行 Cloudflare 命名隧道（.env 的 CLOUDFLARE_TUNNEL_TOKEN）
+docker compose exec server /app/launcher status            # 版本、可用更新、失败的版本
+docker compose exec server /app/launcher check             # 立即检测更新（按策略安装）
+docker compose exec server /app/launcher apply content     # 安装可用的引擎与资源包更新
+docker compose exec server /app/launcher apply server      # 安装可用的服务器更新
+docker compose exec server /app/launcher rollback          # 服务器退回上一版本
 ```
 
 - 端口：服务器在容器内监听 8080，宿主的地址与端口由 `.env` 的 `NOTGARUPA_BIND`、`NOTGARUPA_PORT` 决定（默认 `0.0.0.0:8080`）。Sonolus 中添加 `http(s)://<地址>/official`、`/bestdori`、`/test`。
@@ -67,8 +73,13 @@ docker compose --profile tunnel up -d    # 同时运行 Cloudflare 命名隧道�
 
 - 引擎与资源包：`seed.sh` 从各项目的 GitHub Release 下载引擎 dist（`ex-garupa-dist_<版本>.tar.gz`）与四个生成器，按 Release 的 `checksums.txt` 校验，生成资源包，把资源文件并入 `store/`（未改变的条目不占新空间），最后原子地替换 `active.json`。已安装的版本跳过。每种组件保留最近安装的 3 个版本（当前版本总是保留），`store/` 中不再被保留版本引用的文件随之删除。启动时只补齐 `active.json` 缺少的组件（`NOTGARUPA_SEED=never` 跳过），生成器运行完即退出，不常驻。第一次生成需要联网（Bestdori、官方 CDN），皮肤包约 1.3 GB，8 核约 10 分钟；内存不足时用 `NOTGARUPA_GENERATOR_JOBS` 减少并行条目数。同一时间只运行一个 `seed`。
 - 热更新：服务器每 5 秒（`-active-interval`）读取一次 `active.json`，内容变化时在后台加载新的引擎与资源包，检查通过（引擎引用的皮肤、背景、音效、粒子条目存在，条目提供引擎 `resources.json` 声明的全部资源名）后原子切换，进行中的请求在旧内容上完成；检查失败时继续使用当前内容并在日志中给出原因。切换后上一版引擎文件仍可下载，旧版资源包的文件在 `store/` 中保留，正在下载的客户端不受影响。收到 SIGHUP 时也重新加载（`docker compose kill -s HUP server`）。
+- 自动更新（launcher）：容器中 `launcher` 持有监听端口，以子进程运行 devserver（`-listen-fd`）。每隔 `NOTGARUPA_UPDATE_INTERVAL`（默认 6 小时，启动 1 分钟后第一次，`0` 关闭）检测 GitHub Release：
+  - 内容（引擎与四个生成器，公开仓库）：`NOTGARUPA_UPDATE_CONTENT`，默认 `auto`。有新 Release（或 `.env` 固定的版本与当前不同）时运行 `seed` 安装，devserver 热加载，launcher 读取 devserver 的状态文件（`data/state/content.json`）确认加载结果；devserver 拒绝时恢复上一个 `active.json`，并把这些版本记为失败、不再自动安装。启动时若 devserver 拒绝当前内容，也恢复更新前保存的 `active.json`（`data/state/active.previous.json`）后重试。
+  - 服务器（本仓库，私有）：`NOTGARUPA_UPDATE_SERVER`，默认 `notify`，只记录可用版本（`launcher status`、日志），`launcher apply server` 安装；需要 `NOTGARUPA_GITHUB_TOKEN`（fine-grained PAT，只授予本仓库 Contents 只读），没有 token 时不检测服务器。安装时下载 Release 中的 `linux` 压缩包，按 `checksums.txt` 校验，取出 `devserver` 放到 `data/releases/server/<tag>/` 并核对 `-version`；新进程在同一端口上加载完成并报告就绪（`-ready-fd`）后，旧进程停止接收连接、答完已接收的请求再退出，切换不中断服务。新版本未在 `NOTGARUPA_SERVER_READY_TIMEOUT`（默认 3 分钟）内就绪，或更新后 10 分钟内崩溃，就退回上一版本并记为失败。其他情况下崩溃的 devserver 会被重新启动。
+  - 版本记录在 `data/state/launcher.json`（当前与上一服务器版本、失败的版本）；镜像中的 devserver 比记录的版本新时（更新了镜像）使用镜像中的版本。`launcher apply` 也会安装记为失败的版本，成功后清除记录。
+  - launcher 本身随镜像更新（`docker compose pull && docker compose up -d`）。
 - 配置：devserver 的每个参数都可以用环境变量 `NOTGARUPA_<参数名>`（大写，`-` 换成 `_`）给出，命令行优先；`-pack` 的环境变量 `NOTGARUPA_PACK` 为逗号分隔的列表。镜像设置了 `NOTGARUPA_ACTIVE=/data/active.json`（`-active`，代替 `-dist`、`-resources`、`-pack`）与 `NOTGARUPA_OFFICIAL_CACHE=/data/cache/official`。
-- 镜像：`ghcr.io/windowssov8forus/sonolus-notgarupa-server`，`v*` tag 发布 `<版本>`、`<主>.<次>` 与 `latest`，main 分支为 `edge`（linux/amd64、linux/arm64）。容器以 root 启动，把 `/data` 交给 uid 10001 后降权运行；`docker stop` 时等待进行中的请求结束（最多 20 秒）。健康检查为 `/healthz`。
+- 镜像：`ghcr.io/windowssov8forus/sonolus-notgarupa-server`，`v*` tag 发布 `<版本>`、`<主>.<次>` 与 `latest`，main 分支为 `edge`（linux/amd64、linux/arm64）。容器以 root 启动，把 `/data` 交给 uid 10001 后降权运行；`docker stop` 时 devserver 停止接收连接并答完已接收的请求（最多 20 秒）。健康检查为 `/healthz`。
 - 本地构建：在 `deploy/` 中 `docker compose build`（构建上下文为仓库根目录）。
 
 ## 本地服务器

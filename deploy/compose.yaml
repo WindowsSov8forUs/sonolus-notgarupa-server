@@ -6,6 +6,9 @@
 #   docker compose run --rm server seed           update the engine and the packs (the server
 #                                                 switches to them without a restart)
 #   docker compose --profile tunnel up -d         also run the Cloudflare tunnel
+#   docker compose exec server /app/launcher status
+#                                                 versions and available updates (also: check,
+#                                                 apply content|server, rollback)
 name: notgarupa
 
 services:
@@ -25,11 +28,17 @@ services:
       NOTGARUPA_PARTICLE_GENERATOR_VERSION: ${NOTGARUPA_PARTICLE_GENERATOR_VERSION:-latest}
       NOTGARUPA_BACKGROUND_GENERATOR_VERSION: ${NOTGARUPA_BACKGROUND_GENERATOR_VERSION:-latest}
       NOTGARUPA_GENERATOR_JOBS: ${NOTGARUPA_GENERATOR_JOBS:-}
+      NOTGARUPA_UPDATE_INTERVAL: ${NOTGARUPA_UPDATE_INTERVAL:-6h}
+      NOTGARUPA_UPDATE_CONTENT: ${NOTGARUPA_UPDATE_CONTENT:-auto}
+      NOTGARUPA_UPDATE_SERVER: ${NOTGARUPA_UPDATE_SERVER:-notify}
+      NOTGARUPA_GITHUB_TOKEN: ${NOTGARUPA_GITHUB_TOKEN:-}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ${NOTGARUPA_DATA:-./data}:/data
+    # reaps the generators' orphans if a seed is interrupted
+    init: true
     restart: unless-stopped
-    stop_grace_period: 30s
+    stop_grace_period: 40s
 
   tunnel:
     profiles: [tunnel]

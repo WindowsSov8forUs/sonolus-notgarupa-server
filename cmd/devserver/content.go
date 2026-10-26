@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -200,11 +202,45 @@ func itemNames[T sonolusserver.ItemModel](items []T) []string {
 	return names
 }
 
+// contentStatus is the -status-file: the sha256 of the active file content
+// being served and of the last one that failed to load, with its error. The
+// launcher (cmd/launcher) reads it to learn whether the server took an update.
+type contentStatus struct {
+	Loaded string    `json:"loaded"`
+	Failed string    `json:"failed,omitempty"`
+	Error  string    `json:"error,omitempty"`
+	Time   time.Time `json:"time"`
+}
+
+func digest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// writeStatus replaces the status file atomically; an empty path writes
+// nothing.
+func writeStatus(path string, status contentStatus) {
+	if path == "" {
+		return
+	}
+	status.Time = time.Now().UTC()
+	data, _ := json.Marshal(status)
+	tmp := path + ".tmp"
+	err := os.WriteFile(tmp, data, 0o644)
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		log.Printf("status: %v", err)
+	}
+}
+
 // watch reloads the content until ctx ends: on SIGHUP, and with an active
-// file whenever its content changes (seed.sh replaces it atomically; it is
-// read every interval). A failed load keeps the current set and is not
-// retried until the file changes again or SIGHUP.
-func (s *site) watch(ctx context.Context, config func() (contentConfig, []byte, error), loaded []byte, interval time.Duration) {
+// file whenever its content differs from the content being served (seed.sh
+// replaces it atomically; it is read every interval). A failed load keeps the
+// current set and is not retried until the file changes again or SIGHUP.
+// Each load attempt is recorded in the status file.
+func (s *site) watch(ctx context.Context, config func() (contentConfig, []byte, error), loaded []byte, interval time.Duration, statusPath string) {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -214,6 +250,7 @@ func (s *site) watch(ctx context.Context, config func() (contentConfig, []byte, 
 		defer ticker.Stop()
 		tick = ticker.C
 	}
+	status := contentStatus{Loaded: digest(loaded)}
 	last := loaded
 	for {
 		forced := false
@@ -228,16 +265,24 @@ func (s *site) watch(ctx context.Context, config func() (contentConfig, []byte, 
 		if err != nil {
 			if forced || !bytes.Equal(raw, last) {
 				log.Printf("content: %v (keeping the current content)", err)
+				status.Failed, status.Error = digest(raw), err.Error()
+				writeStatus(statusPath, status)
 			}
 			last = raw
 			continue
 		}
-		if !forced && bytes.Equal(raw, last) {
+		if !forced && (bytes.Equal(raw, last) || bytes.Equal(raw, loaded)) {
+			last = raw
 			continue
 		}
 		last = raw
 		if err := s.load(next); err != nil {
 			log.Printf("content: %v (keeping the current content)", err)
+			status.Failed, status.Error = digest(raw), err.Error()
+		} else {
+			loaded = raw
+			status = contentStatus{Loaded: digest(raw)}
 		}
+		writeStatus(statusPath, status)
 	}
 }

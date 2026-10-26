@@ -17,10 +17,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -48,6 +48,9 @@ func main() {
 	resources := flag.String("resources", "../sonolus-notgarupa-engine/resources.json", "the engine's resource name list; loaded items are checked against it (empty skips the check)")
 	active := flag.String("active", "", "active file written by deploy/seed.sh (engine and pack directories); replaces -dist, -resources and -pack and is reloaded when it changes")
 	activeInterval := flag.Duration("active-interval", 5*time.Second, "how often the -active file is read")
+	statusFile := flag.String("status-file", "", "file recording each content load (the sha256 of the active file served, the last failure)")
+	listenFD := flag.Int("listen-fd", 0, "serve on this inherited listening socket instead of -addr (cmd/launcher)")
+	readyFD := flag.Int("ready-fd", 0, "write \"ready\" to this inherited file once serving (cmd/launcher)")
 	name := flag.String("name", "ex-garupa", "engine item name")
 	skin := flag.String("skin", "garupa-skin00-skin00-skin00", "skin item name used by the engine")
 	background := flag.String("background", "garupa-skin00", "background item name used by the engine")
@@ -90,8 +93,10 @@ func main() {
 		err = s.load(initial)
 	}
 	if err != nil {
+		writeStatus(*statusFile, contentStatus{Failed: digest(loaded), Error: err.Error()})
 		log.Fatalf("content: %v", err)
 	}
+	writeStatus(*statusFile, contentStatus{Loaded: digest(loaded)})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -99,28 +104,86 @@ func main() {
 	})
 	mux.Handle("/", s)
 
-	httpServer := &http.Server{Addr: *addr, Handler: withSonolusVersion(mux, *version), ReadHeaderTimeout: 30 * time.Second}
-	// SIGTERM (docker stop) and SIGINT finish the requests in flight;
-	// ListenAndServe returns at once, so main waits for Shutdown
+	var listener net.Listener
+	if *listenFD > 0 {
+		listener, err = net.FileListener(os.NewFile(uintptr(*listenFD), "listener"))
+	} else {
+		listener, err = net.Listen("tcp", *addr)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	conns := &connTracker{busy: map[net.Conn]bool{}}
+	httpServer := &http.Server{Handler: withSonolusVersion(mux, *version), ReadHeaderTimeout: 30 * time.Second, ConnState: conns.track}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go s.watch(ctx, config, loaded, *activeInterval)
+	go s.watch(ctx, config, loaded, *activeInterval, *statusFile)
 	done := make(chan struct{})
+	served := make(chan struct{})
 	go func() {
 		defer close(done)
 		<-ctx.Done()
 		log.Printf("shutting down")
 		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		// SIGTERM (docker stop, or the launcher once the next devserver
+		// serves) stops accepting first and answers the connections already
+		// accepted: Shutdown would close a connection whose request it reads
+		// only after it began, unanswered. The launcher's socket stays open
+		// for the next devserver.
+		listener.Close()
+		<-served
+		conns.wait(shutdown)
 		if err := httpServer.Shutdown(shutdown); err != nil {
 			log.Printf("shutdown: %v", err)
 		}
 	}()
-	fmt.Fprintf(os.Stderr, "devserver %s on %s\n", buildVersion, *addr)
-	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	fmt.Fprintf(os.Stderr, "devserver %s on %s\n", buildVersion, listener.Addr())
+	if *readyFD > 0 {
+		ready := os.NewFile(uintptr(*readyFD), "ready")
+		ready.WriteString("ready\n")
+		ready.Close()
+	}
+	err = httpServer.Serve(listener)
+	close(served)
+	if ctx.Err() == nil {
 		log.Fatal(err)
 	}
 	<-done
+}
+
+// connTracker follows the connections that have a request to read or answer
+// (new or active), so a shutdown can wait for them.
+type connTracker struct {
+	mu   sync.Mutex
+	busy map[net.Conn]bool
+}
+
+func (t *connTracker) track(c net.Conn, state http.ConnState) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if state == http.StateNew || state == http.StateActive {
+		t.busy[c] = true
+	} else {
+		delete(t.busy, c)
+	}
+}
+
+// wait returns once no connection is new or active, or when ctx ends.
+func (t *connTracker) wait(ctx context.Context) {
+	for {
+		t.mu.Lock()
+		n := len(t.busy)
+		t.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // withSonolusVersion replaces the Sonolus-Version header that sonolus-server-go
