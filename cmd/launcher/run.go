@@ -128,7 +128,7 @@ func (l *launcher) startFirst() (*child, error) {
 		l.event("server", "rollback", tag, versionName("", l.image), err)
 		l.mu.Lock()
 		l.st.markBad("server", tag)
-		l.st.Previous, l.st.Server = tag, ""
+		l.st.Previous, l.st.Server = "", ""
 		l.mu.Unlock()
 		l.saveState()
 		tag = ""
@@ -315,13 +315,18 @@ func (l *launcher) switchTo(tag string) error {
 }
 
 // rollbackLocked switches back to the previous server version and marks the
-// current one bad. The caller holds l.op.
+// current one bad. The version rolled back from does not become the previous
+// one: a further rollback goes to the image's devserver. The caller holds l.op.
 func (l *launcher) rollbackLocked(reason string) error {
 	l.mu.Lock()
 	from, to := l.st.Server, l.st.Previous
+	bad := l.st.isBad("server", to)
 	l.mu.Unlock()
 	if from == to {
 		return errors.New("there is no previous server version")
+	}
+	if to != "" && bad {
+		return fmt.Errorf("the previous server %s failed before; `launcher apply` installs a version explicitly", to)
 	}
 	if to != "" {
 		if _, err := os.Stat(l.cfg.serverBinary(to)); err != nil {
@@ -339,6 +344,7 @@ func (l *launcher) rollbackLocked(reason string) error {
 	if from != "" {
 		l.st.markBad("server", from)
 	}
+	l.st.Previous = ""
 	l.mu.Unlock()
 	l.saveState()
 	return nil
