@@ -120,12 +120,11 @@ docker compose exec server /app/ngadmin set <ID> removed 原因     # 下架；p
 
 状态变化立即生效。下架的关卡不再提供，文件保留在它的目录中，恢复发布后照常使用；要彻底删除时删掉数据库中的行与 `data/uploads/<ID>/`。
 
-## GarupaEditor 需要的改动
+## GarupaEditor
 
-GarupaEditor 已有 NotGarupa 上传（`uploadNotGarupaLevel`，字段与文件与上表一致），需要：
+GarupaEditor（`dev` 分支 3b13f87 起）按上面的接口上传：Tauri 后端的 `notgarupa_upload_level` 命令（`src-tauri/src/notgarupa_upload.rs`）计算签名、加上三个头，发送到 `https://notgarupa.sov8.cn/api/levels`；密钥在构建时由环境变量 `NOTGARUPA_UPLOAD_KEY` 注入（发布工作流取自 GarupaEditor 仓库的 Secret `NOTGARUPA_UPLOAD_KEY`，它必须在服务器的 `NOTGARUPA_UPLOAD_KEYS` 中）。没有密钥的构建与浏览器版不能上传。
 
-1. 上传地址改为 `https://notgarupa.sov8.cn/api/levels`（目前为 `/sonolus/levels`），原始谱面地址改为 `/api/levels/<ID>/chart.json`（目前为 `/sonolus/levels/<ID>/chart.json`）；关卡链接 `/sonolus/levels/<ID>` 不变。
-2. Tauri 后端发送 NotGarupa 上传时计算上面的签名并加上三个头（密钥在构建时注入）。
-3. 每个部分只发送一次（目前 `bgm` 同时作为主文件与 `files` 中的一项）。
-4. 发送 `difficulty`（谱面元信息的 `difficulty`）与 `fullLength`（`isFullLength`）；有预览片段时发送 `preview`，有自定义背景时发送 `illustBackground`。
-5. 按状态码显示错误，429 时显示需要等待的秒数。
+- 发送 `title`、`rating`、`artists`、`author`、`description`、`tags`、`difficulty`（小写）、`fullLength`（全长曲时为 `true`）、`hidden`，以及 `chart`、`bgm`、`cover` 与谱面有自定义背景时的 `illustBackground`，每个部分一次；封面与自定义背景不是 PNG / JPEG 时转换为 PNG。
+- GarupaEditor 没有预览片段，不发送 `preview`。
+- 原始谱面地址为 `/api/levels/<ID>/chart.json`，关卡链接为 `/sonolus/levels/<ID>`。
+- 失败时按状态码显示原因（附服务器的 `error`），429 时显示 `Retry-After` 的秒数。
