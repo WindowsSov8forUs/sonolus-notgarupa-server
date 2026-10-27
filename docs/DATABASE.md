@@ -1,6 +1,6 @@
 # 数据库
 
-服务器使用 PostgreSQL（Docker 部署中为 `postgres:17-alpine` 服务 `db`，只在 compose 内部网络可达，数据在 `NOTGARUPA_PGDATA`，默认 `./pgdata`）。数据库只保存元数据与状态；文件（资源包、谱面、音频、封面）留在 `data/` 中按 sha1 存放，与现有资源一样以内容寻址的方式提供。
+服务器使用 PostgreSQL（Docker 部署中为 `postgres:17-alpine` 服务 `db`，只在 compose 内部网络可达，数据在 `NOTGARUPA_PGDATA`，默认 `./pgdata`）。数据库只保存元数据与状态；文件留在 `data/` 中：资源包在 `store/` 按 sha1 存放，上传的关卡每个一个目录 `uploads/<id>/`。
 
 ## 连接与迁移
 
@@ -34,7 +34,8 @@ launcher 为保持服务器最新所做的事，`launcher status`（最近 5 条
 | `title`、`artists`、`author`、`description`、`tags`、`rating` | 关卡信息 |
 | `hidden` | 不进入列表，只能按 ID 找到 |
 | `status` | `published`、`pending`、`rejected`、`removed`；只有 `published` 的关卡被提供 |
-| `chart`、`bgm`、`cover`、`data` | `data/uploads/` 中文件的 SHA-1：上传的 Garupa JSON、歌曲、封面、转换后的关卡数据 |
+| `chart`、`bgm`、`cover`、`data` | 关卡目录 `data/uploads/<id>/` 中四个文件的 SHA-1：`chart.json`（上传的 Garupa JSON）、歌曲、封面、`level.json.gz`（转换后的关卡数据） |
+| `bgm_file`、`cover_file` | 歌曲与封面在关卡目录中的文件名（如 `bgm.mp3`、`cover.png`） |
 | `converter`、`habahiro` | 关卡数据的转换器版本（旧版本在启动时重新转换）；是否为 `#HABAHIRO` 谱面 |
 | `client`、`created_at`、`updated_at` | 上传的客户端（User-Agent）与时间 |
 

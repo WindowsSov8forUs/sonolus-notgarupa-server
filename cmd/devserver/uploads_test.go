@@ -44,7 +44,7 @@ func uploadRequest(t *testing.T, key string, fields map[string]string, files map
 		}
 	}
 	form.Close()
-	r := httptest.NewRequest(http.MethodPost, "/sonolus/levels", &body)
+	r := httptest.NewRequest(http.MethodPost, "/api/levels", &body)
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	r.Header.Set("User-Agent", "GarupaEditor/test")
 	if key != "" {
@@ -145,6 +145,24 @@ func TestConvertGarupa(t *testing.T) {
 	}
 	if _, _, err := convertGarupa([]byte(`{"notes": []}`)); err == nil {
 		t.Error("a Bestdori-style object must fail")
+	}
+}
+
+func TestAudioExtension(t *testing.T) {
+	for _, c := range []struct {
+		data []byte
+		want string
+	}{
+		{[]byte("ID3\x04\x00\x00\x00\x00\x00\x00"), "mp3"},
+		{[]byte{0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0}, "mp3"},
+		{[]byte("OggS\x00\x02\x00\x00\x00\x00\x00\x00"), "ogg"},
+		{[]byte("RIFF\x24\x00\x00\x00WAVEfmt "), "wav"},
+		{[]byte("\x89PNG\r\n\x1a\n"), ""},
+		{[]byte("<html>"), ""},
+	} {
+		if got := audioExtension(c.data); got != c.want {
+			t.Errorf("%q: %q, want %q", c.data, got, c.want)
+		}
 	}
 }
 
@@ -284,11 +302,28 @@ func TestUploadFlow(t *testing.T) {
 		t.Errorf("details: %d", w.Code)
 	}
 	data := get(all.Items[0].Data.URL)
-	if data.Code != http.StatusOK || data.Body.Len() == 0 || !strings.HasPrefix(all.Items[0].Data.URL, "/uploads/") {
+	if data.Code != http.StatusOK || data.Body.Len() == 0 || all.Items[0].Data.URL != "/api/levels/"+answer.UID+"/level.json.gz" {
 		t.Errorf("level data %s: %d", all.Items[0].Data.URL, data.Code)
 	}
-	if chart := get("/sonolus/levels/" + answer.UID + "/chart.json"); chart.Code != http.StatusOK || !bytes.Equal(chart.Body.Bytes(), files["chart"]) {
+	if chart := get("/api/levels/" + answer.UID + "/chart.json"); chart.Code != http.StatusOK || !bytes.Equal(chart.Body.Bytes(), files["chart"]) {
 		t.Errorf("chart.json: %d", chart.Code)
+	}
+	for _, file := range []string{"bgm.mp3", "cover.png"} {
+		if w := get("/api/levels/" + answer.UID + "/" + file); w.Code != http.StatusOK {
+			t.Errorf("%s: %d", file, w.Code)
+		}
+	}
+	if w := get("/api/levels/" + answer.UID + "/other.txt"); w.Code != http.StatusNotFound {
+		t.Errorf("a file the level does not have: %d", w.Code)
+	}
+	// the level's own directory holds its four files
+	entries, err := os.ReadDir(filepath.Join(u.cfg.dir, answer.UID))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if err != nil || strings.Join(names, " ") != "bgm.mp3 chart.json cover.png level.json.gz" {
+		t.Errorf("level directory: %v, %v", names, err)
 	}
 	if l, err := d.Level(ctx, answer.UID); err != nil || l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" {
 		t.Errorf("stored level %+v, %v", l, err)
@@ -304,8 +339,10 @@ func TestUploadFlow(t *testing.T) {
 	if listOf("").Items != nil && len(listOf("").Items) != 0 {
 		t.Errorf("a removed level is listed")
 	}
-	if w := get("/sonolus/levels/" + answer.UID + "/chart.json"); w.Code != http.StatusNotFound {
-		t.Errorf("chart of a removed level: %d", w.Code)
+	for _, file := range []string{"chart.json", "level.json.gz", "bgm.mp3"} {
+		if w := get("/api/levels/" + answer.UID + "/" + file); w.Code != http.StatusNotFound {
+			t.Errorf("%s of a removed level: %d", file, w.Code)
+		}
 	}
 
 	// the size bound: 1 KiB/s for 1 s

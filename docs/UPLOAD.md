@@ -6,7 +6,9 @@ NotGarupa! 是服务器根路径上的第四个 Sonolus 服务器（`https://<�
 
 ## 接口
 
-`POST /sonolus/levels`，`multipart/form-data`，与 GarupaEditor 现有的 NotGarupa 上传一致：
+NotGarupa! 自己的接口都在根路径下的 `/api/levels`，不占用 Sonolus 规范的 `/sonolus/` 路径（那里只有 Sonolus App 使用的标准接口，见 Sonolus wiki 的 Custom Server Specs）。
+
+`POST /api/levels`，`multipart/form-data`，字段与 GarupaEditor 现有的 NotGarupa 上传一致：
 
 | 部分 | 内容 |
 |---|---|
@@ -21,11 +23,23 @@ NotGarupa! 是服务器根路径上的第四个 Sonolus 服务器（`https://<�
 
 每个部分只取第一个。成功时返回 `200 {"uid": "<ID>", "status": "published"}`；ID 为 8 个字符（随机，隐藏关卡不能被猜到），也是关卡在 Sonolus 中的名称。之后：
 
-- `GET /sonolus/levels/<ID>`：Sonolus 关卡详情（GarupaEditor 显示的链接）。
-- `GET /sonolus/levels/<ID>/chart.json`：上传的原始 Garupa JSON。
-- `GET /uploads/<sha1>`：关卡的歌曲、封面与关卡数据。
+- `GET /api/levels/<ID>/<文件>`：关卡的文件（见「存储」）：`chart.json`（上传的原始 Garupa JSON）、歌曲、封面、`level.json.gz`（关卡数据）。Sonolus 关卡条目中的封面、歌曲、预览与数据也指向这里。
+- `GET /sonolus/levels/<ID>`：Sonolus 规范的关卡详情（GarupaEditor 显示的链接）。
 
 只有 `published` 的关卡会被列出、提供详情与文件。
+
+## 存储
+
+每个关卡的文件在它自己的目录 `data/uploads/<ID>/` 中：
+
+| 文件 | 内容 |
+|---|---|
+| `chart.json` | 上传的 Garupa JSON |
+| `bgm.<扩展名>` | 歌曲（按内容识别：mp3、ogg、wav、aiff、au） |
+| `cover.<扩展名>` | 封面（png、jpg） |
+| `level.json.gz` | 转换后的关卡数据（转换器改变后重新生成） |
+
+关卡信息在数据库的 `levels` 表中（标题、标签、状态等，以及歌曲与封面的文件名和四个文件的 SHA-1；Sonolus App 按 SHA-1 缓存）。上传时文件先写入 `data/uploads/.tmp-*`，关卡得到 ID 并写入数据库时整体改名为关卡目录，所以目录中只有完整的关卡。同一首歌被多个关卡使用时各存一份。
 
 失败时返回 JSON `{"error": "原因"}`：
 
@@ -90,12 +104,13 @@ docker compose exec server /app/ngadmin level <ID>              # 一个关卡�
 docker compose exec server /app/ngadmin set <ID> removed 原因     # 下架；published 恢复 / 通过审核
 ```
 
-状态变化立即生效。文件保留在 `data/uploads/` 中，下架的关卡不再提供。
+状态变化立即生效。下架的关卡不再提供，文件保留在它的目录中，恢复发布后照常使用；要彻底删除时删掉数据库中的行与 `data/uploads/<ID>/`。
 
 ## GarupaEditor 需要的改动
 
-GarupaEditor 已有 NotGarupa 上传（`uploadNotGarupaLevel`，`https://notgarupa.sov8.cn/sonolus/levels`，字段与文件与上表一致），只需：
+GarupaEditor 已有 NotGarupa 上传（`uploadNotGarupaLevel`，字段与文件与上表一致），需要：
 
-1. Tauri 后端发送 NotGarupa 上传时计算上面的签名并加上三个头（密钥在构建时注入）。
-2. 每个部分只发送一次（目前 `bgm` 同时作为主文件与 `files` 中的一项）。
-3. 按状态码显示错误，429 时显示需要等待的秒数。
+1. 上传地址改为 `https://notgarupa.sov8.cn/api/levels`（目前为 `/sonolus/levels`），原始谱面地址改为 `/api/levels/<ID>/chart.json`（目前为 `/sonolus/levels/<ID>/chart.json`）；关卡链接 `/sonolus/levels/<ID>` 不变。
+2. Tauri 后端发送 NotGarupa 上传时计算上面的签名并加上三个头（密钥在构建时注入）。
+3. 每个部分只发送一次（目前 `bgm` 同时作为主文件与 `files` 中的一项）。
+4. 按状态码显示错误，429 时显示需要等待的秒数。

@@ -37,24 +37,29 @@ import (
 )
 
 // The NotGarupa! server (the root, https://host) lists the levels uploaded
-// from GarupaEditor. GarupaEditor posts a multipart form to
-// POST /sonolus/levels: the fields title, rating, artists, author,
+// from GarupaEditor. Its own routes, outside the Sonolus endpoints, are under
+// /api/levels. GarupaEditor posts a multipart form to
+// POST /api/levels: the fields title, rating, artists, author,
 // description, tags (a JSON array of strings) and hidden ("true"), and the
 // files chart (Garupa JSON, the only chart format accepted), bgm and cover;
 // the answer is {"uid": <level name>}. The upload is signed (uploadMessage);
 // a client may start one upload per -upload-interval, -upload-concurrency
 // uploads run at once, and an upload may take -upload-timeout at
 // -upload-bandwidth, which bounds its size. The chart is converted when it
-// arrives, so an invalid chart is refused with the converter's error. The
-// files are kept in -uploads by SHA-1 and the levels in the database; a new
-// level is published, or waits for a review with -upload-moderation manual
-// (cmd/ngadmin lists the levels and changes their status).
+// arrives, so an invalid chart is refused with the converter's error. Each
+// level's files are in its own directory -uploads/<id>/ (chart.json, the song,
+// the cover, level.json.gz), served at GET /api/levels/<id>/<file>, and the
+// levels in the database; a new level is published, or waits for a review
+// with -upload-moderation manual (cmd/ngadmin lists the levels and changes
+// their status).
 
 // uploadConverterVersion names the converted level data; bump it when the
 // Garupa JSON conversion changes, and the stored levels are converted again.
 const uploadConverterVersion = "v1"
 
 const (
+	chartFile             = "chart.json"    // the uploaded Garupa JSON
+	levelDataFile         = "level.json.gz" // the converted level data
 	uploadSignatureWindow = 5 * time.Minute
 	uploadForm            = "filter"
 	uploadPageSize        = 20
@@ -98,6 +103,14 @@ func newUploads(engine string, cfg uploadConfig) (*uploads, error) {
 	case cfg.moderation != "auto" && cfg.moderation != "manual":
 		return nil, fmt.Errorf("-upload-moderation %q is not auto or manual", cfg.moderation)
 	}
+	// files of uploads that were interrupted; a recent one may belong to the
+	// other devserver while the launcher switches versions
+	entries, _ := os.ReadDir(cfg.dir)
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && strings.HasPrefix(e.Name(), ".tmp-") && time.Since(info.ModTime()) > time.Hour {
+			os.RemoveAll(filepath.Join(cfg.dir, e.Name()))
+		}
+	}
 	return &uploads{engine: engine, cfg: cfg, slots: make(chan struct{}, cfg.concurrency),
 		clients: map[string]time.Time{}, nonces: map[string]time.Time{}}, nil
 }
@@ -134,14 +147,13 @@ func (u *uploads) reconvert(ctx context.Context, d *db.DB) {
 		if l.Converter == uploadConverterVersion {
 			continue
 		}
-		chart, err := os.ReadFile(u.file(l.Chart))
+		chart, err := os.ReadFile(filepath.Join(u.levelDir(l.ID), chartFile))
 		if err == nil {
 			var data []byte
 			var habahiro bool
 			if data, habahiro, err = convertGarupa(chart); err == nil {
-				var hash string
-				if hash, err = u.store(data); err == nil {
-					err = d.SetLevelData(ctx, l.ID, hash, uploadConverterVersion, habahiro)
+				if err = writeFile(filepath.Join(u.levelDir(l.ID), levelDataFile), data); err == nil {
+					err = d.SetLevelData(ctx, l.ID, crypto.Hash(data), uploadConverterVersion, habahiro)
 				}
 			}
 		}
@@ -162,39 +174,34 @@ func convertGarupa(chart []byte) (data []byte, habahiro bool, err error) {
 	return data, habahiroData(data), nil
 }
 
-func (u *uploads) file(hash string) string { return filepath.Join(u.cfg.dir, hash) }
+// levelDir is the directory of a level's files.
+func (u *uploads) levelDir(id string) string { return filepath.Join(u.cfg.dir, id) }
 
-// store writes a file under its SHA-1 (once) and returns the hash.
-func (u *uploads) store(data []byte) (string, error) {
-	hash := crypto.Hash(data)
-	path := u.file(hash)
-	if _, err := os.Stat(path); err == nil {
-		return hash, nil
-	}
-	tmp, err := os.CreateTemp(u.cfg.dir, ".tmp-*")
+// writeFile replaces a file atomically.
+func writeFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		return "", err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmp.Name())
-		return "", err
+		return err
 	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		os.Remove(tmp.Name())
-		return "", err
+		return err
 	}
-	return hash, os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path)
 }
 
 func (u *uploads) routes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /sonolus/levels", u.upload)
-	mux.HandleFunc("GET /sonolus/levels/{id}/chart.json", u.serveChart)
-	mux.HandleFunc("GET /uploads/{hash}", u.serveFile)
+	mux.HandleFunc("POST /api/levels", u.upload)
+	mux.HandleFunc("GET /api/levels/{id}/{file}", u.serveFile)
 }
 
 // uploadError answers an upload with a status and a JSON message.
@@ -446,39 +453,78 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 		return l, invalid("chart (Garupa JSON): %v", err)
 	}
 	l.Habahiro = habahiro
-	if !isAudio(files["bgm"]) {
+	bgmExt := audioExtension(files["bgm"])
+	if bgmExt == "" {
 		return l, invalid("bgm is not an audio file (%s)", http.DetectContentType(files["bgm"]))
 	}
-	if _, format, err := image.DecodeConfig(bytes.NewReader(files["cover"])); err != nil {
+	_, format, err := image.DecodeConfig(bytes.NewReader(files["cover"]))
+	switch {
+	case err != nil:
 		return l, invalid("cover is not a PNG or JPEG image")
-	} else if format != "png" && format != "jpeg" {
+	case format == "jpeg":
+		format = "jpg"
+	case format != "png":
 		return l, invalid("cover is %s; PNG or JPEG is required", format)
 	}
-	for _, f := range []struct {
-		dst  *string
-		data []byte
-	}{{&l.Chart, files["chart"]}, {&l.BGM, files["bgm"]}, {&l.Cover, files["cover"]}, {&l.Data, data}} {
-		if *f.dst, err = u.store(f.data); err != nil {
+	l.BGMFile, l.CoverFile = "bgm."+bgmExt, "cover."+format
+	l.Chart, l.BGM, l.Cover, l.Data = crypto.Hash(files["chart"]), crypto.Hash(files["bgm"]), crypto.Hash(files["cover"]), crypto.Hash(data)
+
+	// the files go to a new directory, which becomes the level's once the
+	// level has an id that is free in the database and on disk
+	tmp, err := os.MkdirTemp(u.cfg.dir, ".tmp-*")
+	if err != nil {
+		return l, err
+	}
+	defer os.RemoveAll(tmp)
+	for name, content := range map[string][]byte{chartFile: files["chart"], l.BGMFile: files["bgm"], l.CoverFile: files["cover"], levelDataFile: data} {
+		if err := writeFile(filepath.Join(tmp, name), content); err != nil {
 			return l, err
 		}
 	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return l, err
+	}
 	for range 5 {
 		l.ID = newLevelID()
-		if err = d.AddLevel(ctx, l); err == nil || !strings.Contains(err.Error(), "levels_pkey") {
-			break
+		dir := u.levelDir(l.ID)
+		if _, err := os.Stat(dir); err == nil {
+			continue
+		}
+		if err = os.Rename(tmp, dir); err != nil {
+			return l, err
+		}
+		if err = d.AddLevel(ctx, l); err == nil {
+			return l, nil
+		}
+		// keep the files for the next id, or drop them
+		if rerr := os.Rename(dir, tmp); rerr != nil || !strings.Contains(err.Error(), "levels_pkey") {
+			os.RemoveAll(dir)
+			return l, err
 		}
 	}
-	return l, err
+	return l, errors.New("no free level id")
 }
 
-// isAudio accepts what the content sniffer takes for audio, and MPEG audio
-// frames without an ID3 header.
-func isAudio(data []byte) bool {
-	kind := http.DetectContentType(data)
-	if strings.HasPrefix(kind, "audio/") || kind == "application/ogg" {
-		return true
+// audioExtension is the file extension of an audio file, from what the
+// content sniffer finds (MPEG audio frames without an ID3 header are mp3), or
+// "" for a file that is not audio.
+func audioExtension(data []byte) string {
+	switch http.DetectContentType(data) {
+	case "audio/mpeg":
+		return "mp3"
+	case "application/ogg":
+		return "ogg"
+	case "audio/wave":
+		return "wav"
+	case "audio/aiff":
+		return "aiff"
+	case "audio/basic":
+		return "au"
 	}
-	return len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0
+	if len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0 {
+		return "mp3"
+	}
+	return ""
 }
 
 var levelIDEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
@@ -507,51 +553,39 @@ func (u *uploads) published(ctx context.Context, id string) (db.Level, bool) {
 	return l, l.Status == db.StatusPublished
 }
 
-// serveChart returns a published level's uploaded Garupa JSON.
-func (u *uploads) serveChart(w http.ResponseWriter, r *http.Request) {
-	l, ok := u.published(r.Context(), r.PathValue("id"))
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	http.ServeFile(w, r, u.file(l.Chart))
-}
-
-// serveFile returns a file of a published level.
+// serveFile returns a file of a published level: chart.json, the song, the
+// cover or level.json.gz.
 func (u *uploads) serveFile(w http.ResponseWriter, r *http.Request) {
-	hash := r.PathValue("hash")
-	d := u.db.Load()
-	if d == nil || len(hash) != 40 || strings.Trim(hash, "0123456789abcdef") != "" {
+	l, ok := u.published(r.Context(), r.PathValue("id"))
+	file := r.PathValue("file")
+	if !ok || (file != chartFile && file != levelDataFile && file != l.BGMFile && file != l.CoverFile) {
 		http.NotFound(w, r)
 		return
 	}
-	if ok, err := d.PublishedFile(r.Context(), hash); err != nil || !ok {
-		if err != nil {
-			log.Printf("uploads: %s: %v", hash, err)
-		}
-		http.NotFound(w, r)
-		return
+	switch file {
+	case chartFile:
+		w.Header().Set("Content-Type", "application/json")
+	case levelDataFile:
+		w.Header().Set("Content-Type", "application/octet-stream")
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeFile(w, r, u.file(hash))
+	http.ServeFile(w, r, filepath.Join(u.levelDir(l.ID), file))
 }
 
 func (u *uploads) levelItem(ctx sonolusserver.Context, l db.Level) sonolusserver.LevelItemModel {
 	same := func(s string) database.LocalizationText { return localized(s, s, s, s) }
-	link := func(hash string) core.Srl { return srl("/uploads/"+hash, hash) }
+	link := func(file, hash string) core.Srl { return srl("/api/levels/"+l.ID+"/"+file, hash) }
 	tags := make([]database.DatabaseTag, 0, len(l.Tags))
 	for _, tag := range l.Tags {
 		tags = append(tags, database.DatabaseTag{Title: same(tag)})
 	}
-	bgm := link(l.BGM)
+	bgm := link(l.BGMFile, l.BGM)
 	item := database.DatabaseLevelItem{
 		Name: l.ID, Version: 1, Rating: float64(l.Rating),
 		Title: same(l.Title), Artists: same(l.Artists), Author: same(l.Author),
 		Tags: tags, Engine: u.engine,
 		UseSkin: database.DatabaseUseItem{UseDefault: true}, UseBackground: database.DatabaseUseItem{UseDefault: true},
 		UseEffect: database.DatabaseUseItem{UseDefault: true}, UseParticle: database.DatabaseUseItem{UseDefault: true},
-		Cover: link(l.Cover), BGM: bgm, Data: link(l.Data),
+		Cover: link(l.CoverFile, l.Cover), BGM: bgm, Data: link(levelDataFile, l.Data),
 		Preview: ptr(bgm), // the song itself: no preview clip is uploaded
 	}
 	if l.Description != "" {

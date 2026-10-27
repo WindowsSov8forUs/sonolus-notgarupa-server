@@ -88,8 +88,8 @@ func run(args []string) error {
 		}
 		fmt.Printf("id          %s\nstatus      %s (hidden %v)\ntitle       %s\nartists     %s\nauthor      %s\nrating      %d\ntags        %s\n",
 			l.ID, l.Status, l.Hidden, l.Title, l.Artists, l.Author, l.Rating, strings.Join(l.Tags, ", "))
-		fmt.Printf("description %s\nuploaded    %s by %s\nfiles       chart %s, bgm %s, cover %s, data %s (%s, HABAHIRO %v)\n",
-			l.Description, l.CreatedAt.Local().Format(time.DateTime), l.Client, l.Chart, l.BGM, l.Cover, l.Data, l.Converter, l.Habahiro)
+		fmt.Printf("description %s\nuploaded    %s by %s\nfiles       uploads/%s/: chart.json, %s, %s, level.json.gz (converter %s, HABAHIRO %v)\n",
+			l.Description, l.CreatedAt.Local().Format(time.DateTime), l.Client, l.ID, l.BGMFile, l.CoverFile, l.Converter, l.Habahiro)
 		records, err := d.LevelModeration(ctx, l.ID)
 		if err != nil {
 			return err

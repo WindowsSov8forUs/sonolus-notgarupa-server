@@ -126,7 +126,8 @@ func TestLevels(t *testing.T) {
 	add := func(id, title string, hidden bool, status string, tags ...string) {
 		t.Helper()
 		err := d.AddLevel(ctx, Level{ID: id, Title: title, Artists: "Poppin'Party", Author: "someone", Tags: tags, Rating: 25,
-			Hidden: hidden, Status: status, Chart: "c", BGM: "b", Cover: "v", Data: "d", Converter: "v1", Client: "GarupaEditor/0.1.0"})
+			Hidden: hidden, Status: status, Chart: "c", BGM: "b", Cover: "v", Data: "d", BGMFile: "bgm.mp3", CoverFile: "cover.png",
+			Converter: "v1", Client: "GarupaEditor/0.1.0"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,22 +180,10 @@ func TestLevels(t *testing.T) {
 	if err := d.SetLevelData(ctx, "d", "d2", "v2", true); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := d.Level(ctx, "d"); err != nil || l.Data != "d2" || l.Converter != "v2" || !l.Habahiro {
+	if l, err := d.Level(ctx, "d"); err != nil || l.Data != "d2" || l.Converter != "v2" || !l.Habahiro || l.BGMFile != "bgm.mp3" {
 		t.Errorf("level d: %+v, %v", l, err)
 	}
 	if _, err := d.Level(ctx, "missing"); err != ErrNotFound {
 		t.Errorf("missing level: %v", err)
-	}
-	// d (published) has data d2; a (removed) and c (pending) also have b
-	for hash, want := range map[string]bool{"d2": true, "b": true, "d": true, "x": false} {
-		if ok, err := d.PublishedFile(ctx, hash); err != nil || ok != want {
-			t.Errorf("published file %q: %v, %v", hash, ok, err)
-		}
-	}
-	if err := d.SetLevelStatus(ctx, "d", StatusRemoved, "admin", ""); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := d.PublishedFile(ctx, "d2"); err != nil || ok {
-		t.Errorf("file of a removed level: %v, %v", ok, err)
 	}
 }

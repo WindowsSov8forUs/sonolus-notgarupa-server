@@ -1,6 +1,8 @@
--- Levels uploaded from GarupaEditor to the NotGarupa! server. The files
--- (the uploaded Garupa JSON, the song, the cover and the converted level data)
--- are in data/uploads by SHA-1; the columns hold those hashes.
+-- Levels uploaded from GarupaEditor to the NotGarupa! server. Each level's
+-- files are in its own directory data/uploads/<id>/: chart.json (the uploaded
+-- Garupa JSON), the song (bgm_file), the cover (cover_file) and level.json.gz
+-- (the converted level data); the hash columns hold their SHA-1, which the
+-- Sonolus app caches by.
 CREATE TABLE levels (
     -- the level's name and the id GarupaEditor shows after the upload
     id          text PRIMARY KEY,
@@ -19,6 +21,9 @@ CREATE TABLE levels (
     bgm         text NOT NULL,
     cover       text NOT NULL,
     data        text NOT NULL,
+    -- the file names of the song and the cover (bgm.mp3, cover.png, …)
+    bgm_file    text NOT NULL,
+    cover_file  text NOT NULL,
     -- the converter version that made data; older data is converted again
     converter   text NOT NULL,
     habahiro    boolean NOT NULL,

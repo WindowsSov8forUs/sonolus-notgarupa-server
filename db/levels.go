@@ -36,10 +36,12 @@ type Level struct {
 	Rating      int
 	Hidden      bool
 	Status      string
-	Chart       string // SHA-1 of the uploaded Garupa JSON
+	Chart       string // SHA-1 of the uploaded Garupa JSON (chart.json)
 	BGM         string
 	Cover       string
-	Data        string // SHA-1 of the gzipped level data
+	Data        string // SHA-1 of the gzipped level data (level.json.gz)
+	BGMFile     string // file name of the song in the level's directory
+	CoverFile   string // file name of the cover
 	Converter   string
 	Habahiro    bool
 	Client      string
@@ -48,12 +50,12 @@ type Level struct {
 }
 
 const levelColumns = `id, title, artists, author, description, tags, rating, hidden, status,
-	chart, bgm, cover, data, converter, habahiro, client, created_at, updated_at`
+	chart, bgm, cover, data, bgm_file, cover_file, converter, habahiro, client, created_at, updated_at`
 
 func scanLevel(row pgx.CollectableRow) (Level, error) {
 	var l Level
 	err := row.Scan(&l.ID, &l.Title, &l.Artists, &l.Author, &l.Description, &l.Tags, &l.Rating, &l.Hidden, &l.Status,
-		&l.Chart, &l.BGM, &l.Cover, &l.Data, &l.Converter, &l.Habahiro, &l.Client, &l.CreatedAt, &l.UpdatedAt)
+		&l.Chart, &l.BGM, &l.Cover, &l.Data, &l.BGMFile, &l.CoverFile, &l.Converter, &l.Habahiro, &l.Client, &l.CreatedAt, &l.UpdatedAt)
 	return l, err
 }
 
@@ -67,10 +69,10 @@ func (d *DB) AddLevel(ctx context.Context, l Level) error {
 	}
 	return pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO levels (id, title, artists, author, description, tags, rating, hidden, status,
-			chart, bgm, cover, data, converter, habahiro, client)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			chart, bgm, cover, data, bgm_file, cover_file, converter, habahiro, client)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
 			l.ID, l.Title, l.Artists, l.Author, l.Description, l.Tags, l.Rating, l.Hidden, l.Status,
-			l.Chart, l.BGM, l.Cover, l.Data, l.Converter, l.Habahiro, l.Client)
+			l.Chart, l.BGM, l.Cover, l.Data, l.BGMFile, l.CoverFile, l.Converter, l.Habahiro, l.Client)
 		if err != nil {
 			return err
 		}
@@ -196,13 +198,4 @@ func (d *DB) LevelModeration(ctx context.Context, id string) ([]ModerationRecord
 		err := row.Scan(&r.At, &r.Status, &r.Actor, &r.Reason)
 		return r, err
 	})
-}
-
-// PublishedFile reports whether a file (by SHA-1) belongs to a published
-// level: the files of other levels are not served.
-func (d *DB) PublishedFile(ctx context.Context, hash string) (bool, error) {
-	var ok bool
-	err := d.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM levels WHERE status = $1
-		AND $2 IN (chart, bgm, cover, data))`, StatusPublished, hash).Scan(&ok)
-	return ok, err
 }
