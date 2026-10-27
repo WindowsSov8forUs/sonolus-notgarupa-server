@@ -77,12 +77,18 @@ func databaseConfigured(url string) bool {
 	return url != "" || os.Getenv("PGHOST") != ""
 }
 
-// run connects to the database (retrying every minute) and writes the
-// events to it in order.
-func (e *eventLog) run(ctx context.Context, url string) {
+// start begins writing the events to the database; events added from now on
+// are queued for it.
+func (e *eventLog) start(ctx context.Context, url string) {
 	e.mu.Lock()
 	e.dbState = "connecting"
 	e.mu.Unlock()
+	go e.run(ctx, url)
+}
+
+// run connects to the database (retrying every minute) and writes the
+// events to it in order.
+func (e *eventLog) run(ctx context.Context, url string) {
 	var pending []db.UpdateEvent
 	retry := time.NewTimer(0)
 	defer retry.Stop()

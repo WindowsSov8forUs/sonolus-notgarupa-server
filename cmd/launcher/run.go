@@ -74,7 +74,7 @@ func run(cfg config, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if databaseConfigured(cfg.database) {
-		go l.events.run(ctx, cfg.database)
+		l.events.start(ctx, cfg.database)
 	}
 
 	first, err := l.startFirst()

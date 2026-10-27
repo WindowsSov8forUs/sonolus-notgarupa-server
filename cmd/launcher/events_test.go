@@ -45,7 +45,7 @@ func TestEventLogDatabase(t *testing.T) {
 	e := newEventLog()
 	run, stop := context.WithCancel(ctx)
 	defer stop()
-	go e.run(run, url)
+	e.start(run, url)
 	e.add(db.UpdateEvent{Component: "engine", Action: "install", From: "v0.1.0", To: "v0.1.1", OK: true})
 	for e.state() != "connected" {
 		if ctx.Err() != nil {
@@ -54,8 +54,17 @@ func TestEventLogDatabase(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	e.add(db.UpdateEvent{Component: "server", Action: "switch", From: "v0.1.0", To: "v0.2.0", OK: true})
+	// read the database itself: latest falls back to memory
+	d, err = db.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
 	for {
-		events := e.latest(ctx, 10)
+		events, err := d.UpdateEvents(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(events) == 2 {
 			if events[0].Action != "switch" || events[1].Action != "install" {
 				t.Errorf("events %+v", events)
