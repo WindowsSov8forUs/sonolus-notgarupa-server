@@ -23,6 +23,7 @@ NotGarupa! 自己的接口都在根路径下的 `/api/levels`，不占用 Sonolu
 | `bgm` | 歌曲（音频文件） |
 | `cover` | 封面，PNG 或 JPEG |
 | `preview` | 预览片段（音频），可省略；省略时预览为整首歌曲 |
+| `illustBackground` | 自定义背景，PNG 或 JPEG，可省略；按原作轻量模式的卡面背景显示（见「自定义背景」） |
 
 每个部分只取第一个。成功时返回 `200 {"uid": "<ID>", "status": "published"}`；ID 为 8 个字符（随机，隐藏关卡不能被猜到），也是关卡在 Sonolus 中的名称。之后：
 
@@ -41,6 +42,7 @@ NotGarupa! 自己的接口都在根路径下的 `/api/levels`，不占用 Sonolu
 | `bgm.<扩展名>` | 歌曲（按内容识别：mp3、ogg、wav、aiff、au） |
 | `cover.<扩展名>` | 封面（png、jpg） |
 | `preview.<扩展名>` | 预览片段（上传了才有） |
+| `illust-background.<扩展名>`、`illust-background-data.json.gz`、`illust-background-configuration.json.gz` | 自定义背景（png、jpg）与它的 Sonolus 背景数据、配置（上传了才有） |
 | `level.json.gz` | 转换后的关卡数据（转换器改变后重新生成） |
 
 关卡信息在数据库的 `levels` 表中（标题、标签、状态等，以及歌曲与封面的文件名和四个文件的 SHA-1；Sonolus App 按 SHA-1 缓存）。上传时文件先写入 `data/uploads/.tmp-*`，关卡得到 ID 并写入数据库时整体改名为关卡目录，所以目录中只有完整的关卡。同一首歌被多个关卡使用时各存一份。
@@ -85,6 +87,7 @@ sha256(chart)
 sha256(bgm)
 sha256(cover)
 sha256(preview)
+sha256(illustBackground)
 ```
 
 `sha256(x)` 为该部分原始字节（字段为发送的字符串，文件为文件内容）的 SHA-256 小写十六进制；没有发送的部分按空字节计算。签名覆盖全部内容，改动任何部分都会使签名失效。
@@ -100,6 +103,10 @@ GarupaEditor 的仓库是公开的，所以密钥不能写在源码中：在构�
 - 一个上传最多用 `NOTGARUPA_UPLOAD_BANDWIDTH`（字节 / 秒，默认 1 MiB/s）的带宽、`NOTGARUPA_UPLOAD_TIMEOUT`（默认 1 分钟）的时间，所以请求最大为两者之积（默认 60 MiB）；超过的请求在读取前（按 `Content-Length`）或读取中被拒绝。`NOTGARUPA_UPLOAD_BANDWIDTH` 应设为主机入站带宽中允许一个上传占用的部分。文件本身不另设上限。
 - 同时进行的上传最多 `NOTGARUPA_UPLOAD_CONCURRENCY` 个（默认 1）。
 - 同一客户端（IP；在 Cloudflare 隧道后用 `NOTGARUPA_UPLOAD_CLIENT_IP=CF-Connecting-IP` 取真实地址）每 `NOTGARUPA_UPLOAD_INTERVAL`（默认 1 分钟）只能开始一次上传；被拒绝的上传同样占用这次机会，因为带宽已经用掉。
+
+## 自定义背景
+
+上传了 `illustBackground` 的关卡，Sonolus 条目带一个只属于它的背景条目（`<ID>-illust-background`，标题「自定义背景」，内嵌在关卡条目中，不出现在背景列表里），关卡数据的 `Initialization` 带 `illustBackground`。引擎据此按原作轻量模式（`InGameGraphicsMode.Light`）显示卡面插画的方式显示它：拉伸到 1920×1440 的背景控件、局部 y = −164，舞台保持开场起始姿态，不显示舞台灯光、音箱与荧光棒，亮度为引擎的「背景亮度」选项（默认 80）；`#HABAHIRO` 谱面同样使用自定义背景（只换用 HABAHIRO 皮肤与粒子）。细节与原作依据见引擎的 `docs/LEVEL_DATA.md`。
 
 ## 审核
 
@@ -120,5 +127,5 @@ GarupaEditor 已有 NotGarupa 上传（`uploadNotGarupaLevel`，字段与文件�
 1. 上传地址改为 `https://notgarupa.sov8.cn/api/levels`（目前为 `/sonolus/levels`），原始谱面地址改为 `/api/levels/<ID>/chart.json`（目前为 `/sonolus/levels/<ID>/chart.json`）；关卡链接 `/sonolus/levels/<ID>` 不变。
 2. Tauri 后端发送 NotGarupa 上传时计算上面的签名并加上三个头（密钥在构建时注入）。
 3. 每个部分只发送一次（目前 `bgm` 同时作为主文件与 `files` 中的一项）。
-4. 发送 `difficulty`（谱面元信息的 `difficulty`）与 `fullLength`（`isFullLength`）；有预览片段时发送 `preview`。
+4. 发送 `difficulty`（谱面元信息的 `difficulty`）与 `fullLength`（`isFullLength`）；有预览片段时发送 `preview`，有自定义背景时发送 `illustBackground`。
 5. 按状态码显示错误，429 时显示需要等待的秒数。

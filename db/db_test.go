@@ -128,6 +128,7 @@ func TestLevels(t *testing.T) {
 		err := d.AddLevel(ctx, Level{ID: id, Title: title, Artists: "Poppin'Party", Author: "someone", Tags: tags, Rating: 25,
 			Hidden: hidden, Status: status, Chart: "c", BGM: "b", Cover: "v", Data: "d", BGMFile: "bgm.mp3", CoverFile: "cover.png",
 			Difficulty: "expert", FullLength: id == "d", Preview: "p", PreviewFile: "preview.mp3",
+			IllustBackground: "i", IllustBackgroundFile: "illust-background.png", IllustBackgroundData: "id", IllustBackgroundConfiguration: "ic",
 			Converter: "v1", Client: "GarupaEditor/0.1.0"})
 		if err != nil {
 			t.Fatal(err)
@@ -182,7 +183,8 @@ func TestLevels(t *testing.T) {
 		t.Fatal(err)
 	}
 	if l, err := d.Level(ctx, "d"); err != nil || l.Data != "d2" || l.Converter != "v2" || !l.Habahiro || l.BGMFile != "bgm.mp3" ||
-		!l.FullLength || l.Difficulty != "expert" || l.PreviewFile != "preview.mp3" {
+		!l.FullLength || l.Difficulty != "expert" || l.PreviewFile != "preview.mp3" ||
+		l.IllustBackgroundFile != "illust-background.png" || l.IllustBackgroundConfiguration != "ic" {
 		t.Errorf("level d: %+v, %v", l, err)
 	}
 	if _, err := d.Level(ctx, "missing"); err != ErrNotFound {

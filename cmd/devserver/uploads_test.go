@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/levelconv"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
@@ -140,14 +141,14 @@ func TestConvertGarupa(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		data, habahiro, err := convertGarupa(chart, false)
+		data, habahiro, err := convertGarupa(chart, levelconv.Options{})
 		if err != nil || len(data) == 0 || habahiro != want {
 			t.Errorf("%q: %d bytes, HABAHIRO %v, %v", file, len(data), habahiro, err)
 		}
 	}
 	// a full-length song's level data marks it for the engine
 	for _, full := range []bool{false, true} {
-		data, _, err := convertGarupa([]byte(testChart), full)
+		data, _, err := convertGarupa([]byte(testChart), levelconv.Options{FullLength: full})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +176,7 @@ func TestConvertGarupa(t *testing.T) {
 			t.Errorf("full length %v: Initialization fullLength %v", full, got)
 		}
 	}
-	if _, _, err := convertGarupa([]byte(`{"notes": []}`), false); err == nil {
+	if _, _, err := convertGarupa([]byte(`{"notes": []}`), levelconv.Options{}); err == nil {
 		t.Error("a Bestdori-style object must fail")
 	}
 }
@@ -195,6 +196,57 @@ func TestAudioExtension(t *testing.T) {
 		if got := audioExtension(c.data); got != c.want {
 			t.Errorf("%q: %q, want %q", c.data, got, c.want)
 		}
+	}
+}
+
+// TestIllustBackgroundItem renders an uploaded level with a custom background
+// through a Sonolus server: the level carries its own background item, which
+// a #HABAHIRO chart keeps.
+func TestIllustBackgroundItem(t *testing.T) {
+	dir := t.TempDir()
+	server := sonolusserver.New(sonolusserver.Options{})
+	writePack(t, filepath.Join(dir, "pack"), "A")
+	if err := server.Load(filepath.Join(dir, "pack")); err != nil {
+		t.Fatal(err)
+	}
+	writeEngine(t, filepath.Join(dir, "engine"), "one", "A")
+	if _, _, err := addEngine(server, filepath.Join(dir, "engine"), testNames); err != nil {
+		t.Fatal(err)
+	}
+	u := testUploads(t, uploadConfig{})
+	u.engine = testNames.Name
+	level := db.Level{ID: "illustbg1", Title: "T", Author: "A", Rating: 1, Status: db.StatusPublished,
+		Chart: "c", BGM: "b", Cover: "v", Data: "d", BGMFile: "bgm.mp3", CoverFile: "cover.png",
+		IllustBackground: "i", IllustBackgroundFile: "illust-background.png", IllustBackgroundData: "id", IllustBackgroundConfiguration: "ic"}
+	server.Level.Items = append(server.Level.Items, u.levelItem(sonolusserver.Context{}, level))
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/sonolus/levels/list", nil))
+	var list struct {
+		Items []struct {
+			UseBackground struct {
+				UseDefault bool
+				Item       struct {
+					Name                       string
+					Image, Data, Configuration struct{ Hash, URL string }
+				}
+			}
+		}
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Items) != 1 {
+		t.Fatalf("list: %d %.300s", w.Code, w.Body)
+	}
+	bg := list.Items[0].UseBackground
+	if bg.UseDefault || bg.Item.Name != "illustbg1-illust-background" ||
+		bg.Item.Image.URL != "/api/levels/illustbg1/illust-background.png" || bg.Item.Image.Hash != "i" ||
+		bg.Item.Data.URL != "/api/levels/illustbg1/"+illustBackgroundDataFile || bg.Item.Configuration.Hash != "ic" {
+		t.Errorf("background %+v", bg)
+	}
+
+	// #HABAHIRO: the HABAHIRO skin and particle, the level's own background
+	level.ID, level.Habahiro = "illustbg2", true
+	item := u.levelItem(sonolusserver.Context{Options: map[string]any{optHabahiroDirectional: "skin01"}}, level)
+	if item.UseSkin.Item != habahiroPrefix+"skin01" || item.UseBackground.Item != "illustbg2-illust-background" || item.UseBackgroundItem == nil {
+		t.Errorf("#HABAHIRO level: skin %q, background %q", item.UseSkin.Item, item.UseBackground.Item)
 	}
 }
 
@@ -301,7 +353,9 @@ func TestUploadFlow(t *testing.T) {
 		hiddenFields[k] = v
 	}
 	hiddenFields["hidden"], hiddenFields["title"] = "true", "Hidden Chart"
-	withPreview := map[string][]byte{"preview": append([]byte("OggS\x00\x02"), make([]byte, 32)...)}
+	var illust bytes.Buffer
+	png.Encode(&illust, image.NewRGBA(image.Rect(0, 0, 8, 6)))
+	withPreview := map[string][]byte{"preview": append([]byte("OggS\x00\x02"), make([]byte, 32)...), "illustBackground": illust.Bytes()}
 	for k, v := range files {
 		withPreview[k] = v
 	}
@@ -342,6 +396,19 @@ func TestUploadFlow(t *testing.T) {
 	}
 	if w := get("/api/levels/" + hidden.UID + "/preview.ogg"); w.Code != http.StatusOK {
 		t.Errorf("preview.ogg: %d", w.Code)
+	}
+	// the custom background: its files, and the mark in the level data
+	for _, file := range []string{"illust-background.png", illustBackgroundDataFile, illustBackgroundConfigurationFile} {
+		if w := get("/api/levels/" + hidden.UID + "/" + file); w.Code != http.StatusOK {
+			t.Errorf("%s: %d", file, w.Code)
+		}
+	}
+	if w := get("/sonolus/levels/" + hidden.UID); !strings.Contains(w.Body.String(), hidden.UID+"-illust-background") {
+		t.Errorf("the hidden level has no custom background item: %.300s", w.Body)
+	}
+	zr, _ := gzip.NewReader(bytes.NewReader(get("/api/levels/" + hidden.UID + "/level.json.gz").Body.Bytes()))
+	if plain, _ := io.ReadAll(zr); !bytes.Contains(plain, []byte(`"illustBackground"`)) {
+		t.Errorf("the level data does not mark the custom background")
 	}
 	if found := listOf("type=" + uploadForm + "&keywords=" + url.QueryEscape("test chart")); len(found.Items) != 1 {
 		t.Errorf("keywords: %+v", found)

@@ -128,7 +128,11 @@ func forRequest(ctx sonolusserver.Context, level sonolusserver.LevelItemModel) s
 	skin, particle, background := habahiroNames(directional)
 	level.UseSkin = database.DatabaseUseItem{Item: skin}
 	level.UseParticle = database.DatabaseUseItem{Item: particle}
-	level.UseBackground = database.DatabaseUseItem{Item: background}
+	// a level's custom background stays: the original Light mode
+	// illustration background also applies to #HABAHIRO charts
+	if level.UseBackgroundItem == nil {
+		level.UseBackground = database.DatabaseUseItem{Item: background}
+	}
 	return level
 }
 

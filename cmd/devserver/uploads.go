@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core"
+	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	coreserver "github.com/WindowsSov8forUs/sonolus-core-go/core/server"
 	"github.com/WindowsSov8forUs/sonolus-core-go/crypto"
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
@@ -44,7 +45,9 @@ import (
 // POST /api/levels: the fields title, rating, artists, author,
 // description, tags (a JSON array of strings), hidden ("true"), difficulty
 // (easy … special) and fullLength ("true"), and the files chart (Garupa JSON,
-// the only chart format accepted), bgm, cover and an optional preview;
+// the only chart format accepted), bgm, cover, an optional preview and an
+// optional illustBackground (the level's custom background, shown as the
+// original Light mode illustration background);
 // the answer is {"uid": <level name>}. The upload is signed (uploadMessage);
 // a client may start one upload per -upload-interval, -upload-concurrency
 // uploads run at once, and an upload may take -upload-timeout at
@@ -61,11 +64,14 @@ import (
 const uploadConverterVersion = "v1"
 
 const (
-	chartFile             = "chart.json"    // the uploaded Garupa JSON
-	levelDataFile         = "level.json.gz" // the converted level data
-	uploadSignatureWindow = 5 * time.Minute
-	uploadForm            = "filter"
-	uploadPageSize        = 20
+	chartFile     = "chart.json"    // the uploaded Garupa JSON
+	levelDataFile = "level.json.gz" // the converted level data
+	// the custom background's Sonolus background data and configuration
+	illustBackgroundDataFile          = "illust-background-data.json.gz"
+	illustBackgroundConfigurationFile = "illust-background-configuration.json.gz"
+	uploadSignatureWindow             = 5 * time.Minute
+	uploadForm                        = "filter"
+	uploadPageSize                    = 20
 )
 
 type uploadConfig struct {
@@ -154,7 +160,7 @@ func (u *uploads) reconvert(ctx context.Context, d *db.DB) {
 		if err == nil {
 			var data []byte
 			var habahiro bool
-			if data, habahiro, err = convertGarupa(chart, l.FullLength); err == nil {
+			if data, habahiro, err = convertGarupa(chart, levelOptions(l)); err == nil {
 				if err = writeFile(filepath.Join(u.levelDir(l.ID), levelDataFile), data); err == nil {
 					err = d.SetLevelData(ctx, l.ID, crypto.Hash(data), uploadConverterVersion, habahiro)
 				}
@@ -166,14 +172,18 @@ func (u *uploads) reconvert(ctx context.Context, d *db.DB) {
 	}
 }
 
-// convertGarupa converts a Garupa JSON chart to gzipped level data; a
-// full-length song halves the life damage.
-func convertGarupa(chart []byte, fullLength bool) (data []byte, habahiro bool, err error) {
+// levelOptions are the conversion options of an uploaded level.
+func levelOptions(l db.Level) levelconv.Options {
+	return levelconv.Options{FullLength: l.FullLength, IllustBackground: l.IllustBackgroundFile != ""}
+}
+
+// convertGarupa converts a Garupa JSON chart to gzipped level data.
+func convertGarupa(chart []byte, opts levelconv.Options) (data []byte, habahiro bool, err error) {
 	parsed, err := levelconv.ParseGarupaJSON(chart)
 	if err != nil {
 		return nil, false, err
 	}
-	level, _, err := levelconv.Convert(parsed, levelconv.Options{FullLength: fullLength})
+	level, _, err := levelconv.Convert(parsed, opts)
 	if err != nil {
 		return nil, false, err
 	}
@@ -269,7 +279,7 @@ func (u *uploads) useNonce(nonce string, now time.Time) bool {
 // uploadFields and uploadFiles are the signed parts, in signing order.
 var (
 	uploadFields = []string{"title", "rating", "artists", "author", "description", "tags", "hidden", "difficulty", "fullLength"}
-	uploadFiles  = []string{"chart", "bgm", "cover", "preview"}
+	uploadFiles  = []string{"chart", "bgm", "cover", "preview", "illustBackground"}
 	// requiredFiles are the files every upload has; preview is optional
 	requiredFiles = []string{"chart", "bgm", "cover"}
 	nonceFormat   = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
@@ -425,6 +435,9 @@ func (u *uploads) upload(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"uid": level.ID, "status": level.Status})
 }
 
+// illustBackgroundTitle names a level's custom background item.
+var illustBackgroundTitle = localized("Custom Background", "自定义背景", "自訂背景", "カスタム背景")
+
 // invalidUpload is an upload refused for its content.
 type invalidUpload struct{ error }
 
@@ -466,7 +479,31 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 			return l, invalid("the %s file is required", name)
 		}
 	}
-	data, habahiro, err := convertGarupa(files["chart"], l.FullLength)
+	// the custom background, before the conversion, which marks it
+	var illustFiles map[string][]byte
+	if img := files["illustBackground"]; len(img) > 0 {
+		config, format, err := image.DecodeConfig(bytes.NewReader(img))
+		switch {
+		case err != nil:
+			return l, invalid("illustBackground is not a PNG or JPEG image")
+		case format == "jpeg":
+			format = "jpg"
+		case format != "png":
+			return l, invalid("illustBackground is %s; PNG or JPEG is required", format)
+		}
+		bgData, err := gzipJSON(resource.BackgroundData{AspectRatio: float64(config.Width) / float64(config.Height), Fit: "cover", Color: "#000000"})
+		if err != nil {
+			return l, err
+		}
+		bgConfiguration, err := gzipJSON(resource.BackgroundConfiguration{Scope: "notgarupa", Mask: "#00000000"})
+		if err != nil {
+			return l, err
+		}
+		l.IllustBackgroundFile = "illust-background." + format
+		l.IllustBackground, l.IllustBackgroundData, l.IllustBackgroundConfiguration = crypto.Hash(img), crypto.Hash(bgData), crypto.Hash(bgConfiguration)
+		illustFiles = map[string][]byte{l.IllustBackgroundFile: img, illustBackgroundDataFile: bgData, illustBackgroundConfigurationFile: bgConfiguration}
+	}
+	data, habahiro, err := convertGarupa(files["chart"], levelOptions(l))
 	if err != nil {
 		return l, invalid("chart (Garupa JSON): %v", err)
 	}
@@ -493,6 +530,9 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 		}
 		l.PreviewFile, l.Preview = "preview."+ext, crypto.Hash(preview)
 		levelFiles[l.PreviewFile] = preview
+	}
+	for name, content := range illustFiles {
+		levelFiles[name] = content
 	}
 	l.Chart, l.BGM, l.Cover, l.Data = crypto.Hash(files["chart"]), crypto.Hash(files["bgm"]), crypto.Hash(files["cover"]), crypto.Hash(data)
 
@@ -581,12 +621,13 @@ func (u *uploads) published(ctx context.Context, id string) (db.Level, bool) {
 }
 
 // serveFile returns a file of a published level: chart.json, the song, the
-// cover, the preview clip or level.json.gz.
+// cover, the preview clip, level.json.gz or the custom background's files.
 func (u *uploads) serveFile(w http.ResponseWriter, r *http.Request) {
 	l, ok := u.published(r.Context(), r.PathValue("id"))
 	file := r.PathValue("file")
 	known := file == chartFile || file == levelDataFile || file == l.BGMFile || file == l.CoverFile ||
-		(l.PreviewFile != "" && file == l.PreviewFile)
+		(l.PreviewFile != "" && file == l.PreviewFile) ||
+		(l.IllustBackgroundFile != "" && (file == l.IllustBackgroundFile || file == illustBackgroundDataFile || file == illustBackgroundConfigurationFile))
 	if !ok || !known {
 		http.NotFound(w, r)
 		return
@@ -631,10 +672,24 @@ func (u *uploads) levelItem(ctx sonolusserver.Context, l db.Level) sonolusserver
 	if l.Description != "" {
 		item.Description = same(l.Description)
 	}
+	model := sonolusserver.LevelItemModel{DatabaseLevelItem: item}
+	if l.IllustBackgroundFile != "" {
+		// the level's own background item, given inline (it is in no list)
+		image := link(l.IllustBackgroundFile, l.IllustBackground)
+		background := database.DatabaseBackgroundItem{
+			Name: l.ID + "-illust-background", Version: 2,
+			Title: illustBackgroundTitle, Subtitle: same(l.Title), Author: same(l.Author), Tags: []database.DatabaseTag{},
+			Thumbnail: image, Image: image,
+			Data:          link(illustBackgroundDataFile, l.IllustBackgroundData),
+			Configuration: link(illustBackgroundConfigurationFile, l.IllustBackgroundConfiguration),
+		}
+		model.UseBackground = database.DatabaseUseItem{Item: background.Name}
+		model.UseBackgroundItem = &sonolusserver.BackgroundItemModel{DatabaseBackgroundItem: background}
+	}
 	if l.Habahiro {
 		habahiroLevels.Store(l.ID, true)
 	}
-	return forRequest(ctx, sonolusserver.LevelItemModel{DatabaseLevelItem: item})
+	return forRequest(ctx, model)
 }
 
 func (u *uploads) items(ctx sonolusserver.Context, levels []db.Level) []sonolusserver.LevelItemModel {

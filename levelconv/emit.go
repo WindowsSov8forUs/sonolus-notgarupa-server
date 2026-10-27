@@ -11,6 +11,9 @@ type Options struct {
 	// FullLength marks a full-length song: the engine halves life damage
 	// (see FullLengthMusic).
 	FullLength bool
+	// IllustBackground marks a level with a custom background, which the
+	// engine shows as the original Light mode illustration background.
+	IllustBackground bool
 }
 
 // Convert builds Sonolus LevelData for the Ex-Garupa engine.
@@ -42,6 +45,9 @@ func Convert(chart *Chart, opts Options) (*LevelData, *Graph, error) {
 	}
 	if g.Habahiro {
 		init = append(init, value("laneChangeBeat", g.LaneChangeBeat)) // −1: no lane change
+	}
+	if opts.IllustBackground {
+		init = append(init, boolValue("illustBackground", true))
 	}
 	if opts.FullLength {
 		init = append(init, boolValue("fullLength", true))

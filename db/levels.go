@@ -46,20 +46,30 @@ type Level struct {
 	CoverFile   string // file name of the cover
 	Preview     string // SHA-1 of the preview clip, "" without one
 	PreviewFile string
-	Converter   string
-	Habahiro    bool
-	Client      string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// the custom background: SHA-1 and file name of the image, SHA-1 of its
+	// background data and configuration; "" without one
+	IllustBackground              string
+	IllustBackgroundFile          string
+	IllustBackgroundData          string
+	IllustBackgroundConfiguration string
+	Converter                     string
+	Habahiro                      bool
+	Client                        string
+	CreatedAt                     time.Time
+	UpdatedAt                     time.Time
 }
 
 const levelColumns = `id, title, artists, author, description, tags, rating, difficulty, full_length, hidden, status,
-	chart, bgm, cover, data, bgm_file, cover_file, preview, preview_file, converter, habahiro, client, created_at, updated_at`
+	chart, bgm, cover, data, bgm_file, cover_file, preview, preview_file,
+	illust_background, illust_background_file, illust_background_data, illust_background_configuration,
+	converter, habahiro, client, created_at, updated_at`
 
 func scanLevel(row pgx.CollectableRow) (Level, error) {
 	var l Level
 	err := row.Scan(&l.ID, &l.Title, &l.Artists, &l.Author, &l.Description, &l.Tags, &l.Rating, &l.Difficulty, &l.FullLength, &l.Hidden, &l.Status,
-		&l.Chart, &l.BGM, &l.Cover, &l.Data, &l.BGMFile, &l.CoverFile, &l.Preview, &l.PreviewFile, &l.Converter, &l.Habahiro, &l.Client, &l.CreatedAt, &l.UpdatedAt)
+		&l.Chart, &l.BGM, &l.Cover, &l.Data, &l.BGMFile, &l.CoverFile, &l.Preview, &l.PreviewFile,
+		&l.IllustBackground, &l.IllustBackgroundFile, &l.IllustBackgroundData, &l.IllustBackgroundConfiguration,
+		&l.Converter, &l.Habahiro, &l.Client, &l.CreatedAt, &l.UpdatedAt)
 	return l, err
 }
 
@@ -73,10 +83,14 @@ func (d *DB) AddLevel(ctx context.Context, l Level) error {
 	}
 	return pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO levels (id, title, artists, author, description, tags, rating, difficulty, full_length, hidden, status,
-			chart, bgm, cover, data, bgm_file, cover_file, preview, preview_file, converter, habahiro, client)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+			chart, bgm, cover, data, bgm_file, cover_file, preview, preview_file,
+			illust_background, illust_background_file, illust_background_data, illust_background_configuration,
+			converter, habahiro, client)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
 			l.ID, l.Title, l.Artists, l.Author, l.Description, l.Tags, l.Rating, l.Difficulty, l.FullLength, l.Hidden, l.Status,
-			l.Chart, l.BGM, l.Cover, l.Data, l.BGMFile, l.CoverFile, l.Preview, l.PreviewFile, l.Converter, l.Habahiro, l.Client)
+			l.Chart, l.BGM, l.Cover, l.Data, l.BGMFile, l.CoverFile, l.Preview, l.PreviewFile,
+			l.IllustBackground, l.IllustBackgroundFile, l.IllustBackgroundData, l.IllustBackgroundConfiguration,
+			l.Converter, l.Habahiro, l.Client)
 		if err != nil {
 			return err
 		}
