@@ -17,13 +17,16 @@ NotGarupa! 自己的接口都在根路径下的 `/api/levels`，不占用 Sonolu
 | `artists`、`author`、`description` | 艺术家、作者、描述 |
 | `tags` | 标签，JSON 字符串数组 |
 | `hidden` | `true` 时不进入列表，只能按 ID 找到 |
+| `difficulty` | 难度：`easy`、`normal`、`hard`、`expert`、`special`（不区分大小写），可省略；显示为难度标签 |
+| `fullLength` | `true` 时为全长曲：引擎把 Miss / Bad 的生命伤害减半（原作 `musicDataType` 为 `full` 的乐曲），并显示 FULL 标签 |
 | `chart` | 谱面，只接受 Garupa JSON（GarupaEditor 的谱面格式） |
 | `bgm` | 歌曲（音频文件） |
 | `cover` | 封面，PNG 或 JPEG |
+| `preview` | 预览片段（音频），可省略；省略时预览为整首歌曲 |
 
 每个部分只取第一个。成功时返回 `200 {"uid": "<ID>", "status": "published"}`；ID 为 8 个字符（随机，隐藏关卡不能被猜到），也是关卡在 Sonolus 中的名称。之后：
 
-- `GET /api/levels/<ID>/<文件>`：关卡的文件（见「存储」）：`chart.json`（上传的原始 Garupa JSON）、歌曲、封面、`level.json.gz`（关卡数据）。Sonolus 关卡条目中的封面、歌曲、预览与数据也指向这里。
+- `GET /api/levels/<ID>/<文件>`：关卡的文件（见「存储」）：`chart.json`（上传的原始 Garupa JSON）、歌曲、封面、预览、`level.json.gz`（关卡数据）。Sonolus 关卡条目中的封面、歌曲、预览与数据也指向这里。
 - `GET /sonolus/levels/<ID>`：Sonolus 规范的关卡详情（GarupaEditor 显示的链接）。
 
 只有 `published` 的关卡会被列出、提供详情与文件。
@@ -37,6 +40,7 @@ NotGarupa! 自己的接口都在根路径下的 `/api/levels`，不占用 Sonolu
 | `chart.json` | 上传的 Garupa JSON |
 | `bgm.<扩展名>` | 歌曲（按内容识别：mp3、ogg、wav、aiff、au） |
 | `cover.<扩展名>` | 封面（png、jpg） |
+| `preview.<扩展名>` | 预览片段（上传了才有） |
 | `level.json.gz` | 转换后的关卡数据（转换器改变后重新生成） |
 
 关卡信息在数据库的 `levels` 表中（标题、标签、状态等，以及歌曲与封面的文件名和四个文件的 SHA-1；Sonolus App 按 SHA-1 缓存）。上传时文件先写入 `data/uploads/.tmp-*`，关卡得到 ID 并写入数据库时整体改名为关卡目录，所以目录中只有完整的关卡。同一首歌被多个关卡使用时各存一份。
@@ -75,9 +79,12 @@ sha256(author)
 sha256(description)
 sha256(tags)
 sha256(hidden)
+sha256(difficulty)
+sha256(fullLength)
 sha256(chart)
 sha256(bgm)
 sha256(cover)
+sha256(preview)
 ```
 
 `sha256(x)` 为该部分原始字节（字段为发送的字符串，文件为文件内容）的 SHA-256 小写十六进制；没有发送的部分按空字节计算。签名覆盖全部内容，改动任何部分都会使签名失效。
@@ -113,4 +120,5 @@ GarupaEditor 已有 NotGarupa 上传（`uploadNotGarupaLevel`，字段与文件�
 1. 上传地址改为 `https://notgarupa.sov8.cn/api/levels`（目前为 `/sonolus/levels`），原始谱面地址改为 `/api/levels/<ID>/chart.json`（目前为 `/sonolus/levels/<ID>/chart.json`）；关卡链接 `/sonolus/levels/<ID>` 不变。
 2. Tauri 后端发送 NotGarupa 上传时计算上面的签名并加上三个头（密钥在构建时注入）。
 3. 每个部分只发送一次（目前 `bgm` 同时作为主文件与 `files` 中的一项）。
-4. 按状态码显示错误，429 时显示需要等待的秒数。
+4. 发送 `difficulty`（谱面元信息的 `difficulty`）与 `fullLength`（`isFullLength`）；有预览片段时发送 `preview`。
+5. 按状态码显示错误，429 时显示需要等待的秒数。

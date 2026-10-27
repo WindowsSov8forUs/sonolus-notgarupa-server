@@ -1,8 +1,8 @@
 -- Levels uploaded from GarupaEditor to the NotGarupa! server. Each level's
 -- files are in its own directory data/uploads/<id>/: chart.json (the uploaded
--- Garupa JSON), the song (bgm_file), the cover (cover_file) and level.json.gz
--- (the converted level data); the hash columns hold their SHA-1, which the
--- Sonolus app caches by.
+-- Garupa JSON), the song (bgm_file), the cover (cover_file), the optional
+-- preview clip (preview_file) and level.json.gz (the converted level data);
+-- the hash columns hold their SHA-1, which the Sonolus app caches by.
 CREATE TABLE levels (
     -- the level's name and the id GarupaEditor shows after the upload
     id          text PRIMARY KEY,
@@ -12,6 +12,10 @@ CREATE TABLE levels (
     description text NOT NULL DEFAULT '',
     tags        text[] NOT NULL DEFAULT '{}',
     rating      integer NOT NULL,
+    -- easy, normal, hard, expert, special, or '' when not given
+    difficulty  text NOT NULL DEFAULT '',
+    -- a full-length song: the engine halves the Miss / Bad life damage
+    full_length boolean NOT NULL DEFAULT false,
     -- left out of the lists; found by its id
     hidden      boolean NOT NULL DEFAULT false,
     -- published (listed and playable), pending (waiting for a review),
@@ -24,6 +28,9 @@ CREATE TABLE levels (
     -- the file names of the song and the cover (bgm.mp3, cover.png, …)
     bgm_file    text NOT NULL,
     cover_file  text NOT NULL,
+    -- the preview clip's SHA-1 and file name, or '' (the song is the preview)
+    preview      text NOT NULL DEFAULT '',
+    preview_file text NOT NULL DEFAULT '',
     -- the converter version that made data; older data is converted again
     converter   text NOT NULL,
     habahiro    boolean NOT NULL,

@@ -127,6 +127,7 @@ func TestLevels(t *testing.T) {
 		t.Helper()
 		err := d.AddLevel(ctx, Level{ID: id, Title: title, Artists: "Poppin'Party", Author: "someone", Tags: tags, Rating: 25,
 			Hidden: hidden, Status: status, Chart: "c", BGM: "b", Cover: "v", Data: "d", BGMFile: "bgm.mp3", CoverFile: "cover.png",
+			Difficulty: "expert", FullLength: id == "d", Preview: "p", PreviewFile: "preview.mp3",
 			Converter: "v1", Client: "GarupaEditor/0.1.0"})
 		if err != nil {
 			t.Fatal(err)
@@ -180,7 +181,8 @@ func TestLevels(t *testing.T) {
 	if err := d.SetLevelData(ctx, "d", "d2", "v2", true); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := d.Level(ctx, "d"); err != nil || l.Data != "d2" || l.Converter != "v2" || !l.Habahiro || l.BGMFile != "bgm.mp3" {
+	if l, err := d.Level(ctx, "d"); err != nil || l.Data != "d2" || l.Converter != "v2" || !l.Habahiro || l.BGMFile != "bgm.mp3" ||
+		!l.FullLength || l.Difficulty != "expert" || l.PreviewFile != "preview.mp3" {
 		t.Errorf("level d: %+v, %v", l, err)
 	}
 	if _, err := d.Level(ctx, "missing"); err != ErrNotFound {

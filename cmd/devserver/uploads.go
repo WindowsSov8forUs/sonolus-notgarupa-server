@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	coreserver "github.com/WindowsSov8forUs/sonolus-core-go/core/server"
 	"github.com/WindowsSov8forUs/sonolus-core-go/crypto"
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/levelconv"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
@@ -40,8 +42,9 @@ import (
 // from GarupaEditor. Its own routes, outside the Sonolus endpoints, are under
 // /api/levels. GarupaEditor posts a multipart form to
 // POST /api/levels: the fields title, rating, artists, author,
-// description, tags (a JSON array of strings) and hidden ("true"), and the
-// files chart (Garupa JSON, the only chart format accepted), bgm and cover;
+// description, tags (a JSON array of strings), hidden ("true"), difficulty
+// (easy … special) and fullLength ("true"), and the files chart (Garupa JSON,
+// the only chart format accepted), bgm, cover and an optional preview;
 // the answer is {"uid": <level name>}. The upload is signed (uploadMessage);
 // a client may start one upload per -upload-interval, -upload-concurrency
 // uploads run at once, and an upload may take -upload-timeout at
@@ -151,7 +154,7 @@ func (u *uploads) reconvert(ctx context.Context, d *db.DB) {
 		if err == nil {
 			var data []byte
 			var habahiro bool
-			if data, habahiro, err = convertGarupa(chart); err == nil {
+			if data, habahiro, err = convertGarupa(chart, l.FullLength); err == nil {
 				if err = writeFile(filepath.Join(u.levelDir(l.ID), levelDataFile), data); err == nil {
 					err = d.SetLevelData(ctx, l.ID, crypto.Hash(data), uploadConverterVersion, habahiro)
 				}
@@ -163,8 +166,14 @@ func (u *uploads) reconvert(ctx context.Context, d *db.DB) {
 	}
 }
 
-func convertGarupa(chart []byte) (data []byte, habahiro bool, err error) {
-	level, err := levelconv.ConvertGarupaJSON(chart)
+// convertGarupa converts a Garupa JSON chart to gzipped level data; a
+// full-length song halves the life damage.
+func convertGarupa(chart []byte, fullLength bool) (data []byte, habahiro bool, err error) {
+	parsed, err := levelconv.ParseGarupaJSON(chart)
+	if err != nil {
+		return nil, false, err
+	}
+	level, _, err := levelconv.Convert(parsed, levelconv.Options{FullLength: fullLength})
 	if err != nil {
 		return nil, false, err
 	}
@@ -259,9 +268,11 @@ func (u *uploads) useNonce(nonce string, now time.Time) bool {
 
 // uploadFields and uploadFiles are the signed parts, in signing order.
 var (
-	uploadFields = []string{"title", "rating", "artists", "author", "description", "tags", "hidden"}
-	uploadFiles  = []string{"chart", "bgm", "cover"}
-	nonceFormat  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+	uploadFields = []string{"title", "rating", "artists", "author", "description", "tags", "hidden", "difficulty", "fullLength"}
+	uploadFiles  = []string{"chart", "bgm", "cover", "preview"}
+	// requiredFiles are the files every upload has; preview is optional
+	requiredFiles = []string{"chart", "bgm", "cover"}
+	nonceFormat   = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 )
 
 // uploadMessage is what an upload's signature signs: a version line, the
@@ -424,7 +435,8 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 	l := db.Level{
 		Title: strings.TrimSpace(fields["title"]), Artists: strings.TrimSpace(fields["artists"]),
 		Author: strings.TrimSpace(fields["author"]), Description: strings.TrimSpace(fields["description"]),
-		Hidden: fields["hidden"] == "true", Converter: uploadConverterVersion, Client: client,
+		Hidden: fields["hidden"] == "true", FullLength: fields["fullLength"] == "true",
+		Converter: uploadConverterVersion, Client: client,
 		Status: db.StatusPublished, Tags: []string{},
 	}
 	if u.cfg.moderation == "manual" {
@@ -443,12 +455,18 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 			return l, invalid("tags must be a JSON array of strings")
 		}
 	}
-	for _, name := range uploadFiles {
+	if d := strings.ToLower(strings.TrimSpace(fields["difficulty"])); d != "" {
+		if !slices.Contains(bestdori.DifficultyNames, d) {
+			return l, invalid("difficulty %q is not one of %s", fields["difficulty"], strings.Join(bestdori.DifficultyNames, ", "))
+		}
+		l.Difficulty = d
+	}
+	for _, name := range requiredFiles {
 		if len(files[name]) == 0 {
 			return l, invalid("the %s file is required", name)
 		}
 	}
-	data, habahiro, err := convertGarupa(files["chart"])
+	data, habahiro, err := convertGarupa(files["chart"], l.FullLength)
 	if err != nil {
 		return l, invalid("chart (Garupa JSON): %v", err)
 	}
@@ -467,6 +485,15 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 		return l, invalid("cover is %s; PNG or JPEG is required", format)
 	}
 	l.BGMFile, l.CoverFile = "bgm."+bgmExt, "cover."+format
+	levelFiles := map[string][]byte{chartFile: files["chart"], l.BGMFile: files["bgm"], l.CoverFile: files["cover"], levelDataFile: data}
+	if preview := files["preview"]; len(preview) > 0 {
+		ext := audioExtension(preview)
+		if ext == "" {
+			return l, invalid("preview is not an audio file (%s)", http.DetectContentType(preview))
+		}
+		l.PreviewFile, l.Preview = "preview."+ext, crypto.Hash(preview)
+		levelFiles[l.PreviewFile] = preview
+	}
 	l.Chart, l.BGM, l.Cover, l.Data = crypto.Hash(files["chart"]), crypto.Hash(files["bgm"]), crypto.Hash(files["cover"]), crypto.Hash(data)
 
 	// the files go to a new directory, which becomes the level's once the
@@ -476,7 +503,7 @@ func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string
 		return l, err
 	}
 	defer os.RemoveAll(tmp)
-	for name, content := range map[string][]byte{chartFile: files["chart"], l.BGMFile: files["bgm"], l.CoverFile: files["cover"], levelDataFile: data} {
+	for name, content := range levelFiles {
 		if err := writeFile(filepath.Join(tmp, name), content); err != nil {
 			return l, err
 		}
@@ -554,11 +581,13 @@ func (u *uploads) published(ctx context.Context, id string) (db.Level, bool) {
 }
 
 // serveFile returns a file of a published level: chart.json, the song, the
-// cover or level.json.gz.
+// cover, the preview clip or level.json.gz.
 func (u *uploads) serveFile(w http.ResponseWriter, r *http.Request) {
 	l, ok := u.published(r.Context(), r.PathValue("id"))
 	file := r.PathValue("file")
-	if !ok || (file != chartFile && file != levelDataFile && file != l.BGMFile && file != l.CoverFile) {
+	known := file == chartFile || file == levelDataFile || file == l.BGMFile || file == l.CoverFile ||
+		(l.PreviewFile != "" && file == l.PreviewFile)
+	if !ok || !known {
 		http.NotFound(w, r)
 		return
 	}
@@ -574,11 +603,22 @@ func (u *uploads) serveFile(w http.ResponseWriter, r *http.Request) {
 func (u *uploads) levelItem(ctx sonolusserver.Context, l db.Level) sonolusserver.LevelItemModel {
 	same := func(s string) database.LocalizationText { return localized(s, s, s, s) }
 	link := func(file, hash string) core.Srl { return srl("/api/levels/"+l.ID+"/"+file, hash) }
-	tags := make([]database.DatabaseTag, 0, len(l.Tags))
+	// the difficulty and FULL first, as the official levels have them
+	tags := make([]database.DatabaseTag, 0, len(l.Tags)+2)
+	if i := slices.Index(bestdori.DifficultyNames, l.Difficulty); i >= 0 {
+		tags = append(tags, database.DatabaseTag{Title: same(difficultyTitles[i])})
+	}
+	if l.FullLength {
+		tags = append(tags, database.DatabaseTag{Title: same("FULL")})
+	}
 	for _, tag := range l.Tags {
 		tags = append(tags, database.DatabaseTag{Title: same(tag)})
 	}
 	bgm := link(l.BGMFile, l.BGM)
+	preview := bgm // without a preview clip the song is the preview
+	if l.PreviewFile != "" {
+		preview = link(l.PreviewFile, l.Preview)
+	}
 	item := database.DatabaseLevelItem{
 		Name: l.ID, Version: 1, Rating: float64(l.Rating),
 		Title: same(l.Title), Artists: same(l.Artists), Author: same(l.Author),
@@ -586,7 +626,7 @@ func (u *uploads) levelItem(ctx sonolusserver.Context, l db.Level) sonolusserver
 		UseSkin: database.DatabaseUseItem{UseDefault: true}, UseBackground: database.DatabaseUseItem{UseDefault: true},
 		UseEffect: database.DatabaseUseItem{UseDefault: true}, UseParticle: database.DatabaseUseItem{UseDefault: true},
 		Cover: link(l.CoverFile, l.Cover), BGM: bgm, Data: link(levelDataFile, l.Data),
-		Preview: ptr(bgm), // the song itself: no preview clip is uploaded
+		Preview: ptr(preview),
 	}
 	if l.Description != "" {
 		item.Description = same(l.Description)

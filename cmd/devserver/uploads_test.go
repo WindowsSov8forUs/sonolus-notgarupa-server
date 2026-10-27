@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +69,7 @@ func testUpload(t *testing.T) (map[string]string, map[string][]byte) {
 	var cover bytes.Buffer
 	png.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 4, 4)))
 	fields := map[string]string{"title": "Test Chart", "rating": "27", "artists": "Someone", "author": "Charter",
-		"description": "A test.", "tags": `["test","extension"]`}
+		"description": "A test.", "tags": `["test","extension"]`, "difficulty": "EXPERT", "fullLength": "true"}
 	files := map[string][]byte{"chart": chart, "bgm": append([]byte("ID3\x04\x00\x00"), make([]byte, 64)...), "cover": cover.Bytes()}
 	return fields, files
 }
@@ -138,12 +140,42 @@ func TestConvertGarupa(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		data, habahiro, err := convertGarupa(chart)
+		data, habahiro, err := convertGarupa(chart, false)
 		if err != nil || len(data) == 0 || habahiro != want {
 			t.Errorf("%q: %d bytes, HABAHIRO %v, %v", file, len(data), habahiro, err)
 		}
 	}
-	if _, _, err := convertGarupa([]byte(`{"notes": []}`)); err == nil {
+	// a full-length song's level data marks it for the engine
+	for _, full := range []bool{false, true} {
+		data, _, err := convertGarupa([]byte(testChart), full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, _ := gzip.NewReader(bytes.NewReader(data))
+		plain, _ := io.ReadAll(zr)
+		var level struct {
+			Entities []struct {
+				Archetype string
+				Data      []struct {
+					Name  string
+					Value float64
+				}
+			}
+		}
+		json.Unmarshal(plain, &level)
+		got := false
+		for _, e := range level.Entities {
+			for _, v := range e.Data {
+				if e.Archetype == "Initialization" && v.Name == "fullLength" && v.Value == 1 {
+					got = true
+				}
+			}
+		}
+		if got != full {
+			t.Errorf("full length %v: Initialization fullLength %v", full, got)
+		}
+	}
+	if _, _, err := convertGarupa([]byte(`{"notes": []}`), false); err == nil {
 		t.Error("a Bestdori-style object must fail")
 	}
 }
@@ -250,6 +282,10 @@ func TestUploadFlow(t *testing.T) {
 	if w := post(testUploadKey, fields, bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Garupa JSON") {
 		t.Errorf("invalid chart: %d %s", w.Code, w.Body)
 	}
+	badDifficulty := map[string]string{"title": "x", "rating": "1", "difficulty": "lunatic"}
+	if w := post(testUploadKey, badDifficulty, files); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "difficulty") {
+		t.Errorf("invalid difficulty: %d %s", w.Code, w.Body)
+	}
 	notImage := map[string][]byte{"chart": files["chart"], "bgm": files["bgm"], "cover": []byte("not an image")}
 	if w := post(testUploadKey, fields, notImage); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cover") {
 		t.Errorf("invalid cover: %d %s", w.Code, w.Body)
@@ -265,7 +301,11 @@ func TestUploadFlow(t *testing.T) {
 		hiddenFields[k] = v
 	}
 	hiddenFields["hidden"], hiddenFields["title"] = "true", "Hidden Chart"
-	w = post(testUploadKey, hiddenFields, files)
+	withPreview := map[string][]byte{"preview": append([]byte("OggS\x00\x02"), make([]byte, 32)...)}
+	for k, v := range files {
+		withPreview[k] = v
+	}
+	w = post(testUploadKey, hiddenFields, withPreview)
 	var hidden struct{ UID string }
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &hidden) != nil {
 		t.Fatalf("hidden upload: %d %s", w.Code, w.Body)
@@ -289,11 +329,19 @@ func TestUploadFlow(t *testing.T) {
 		return l
 	}
 	all := listOf("")
-	if len(all.Items) != 1 || all.Items[0].Name != answer.UID || all.Items[0].Tags[0].Title != "test" {
+	if len(all.Items) != 1 || all.Items[0].Name != answer.UID || len(all.Items[0].Tags) != 4 ||
+		all.Items[0].Tags[0].Title != "EXPERT" || all.Items[0].Tags[1].Title != "FULL" || all.Items[0].Tags[2].Title != "test" {
 		t.Errorf("listed: %+v", all)
 	}
 	if found := listOf("type=" + uploadForm + "&id=" + strings.ToUpper(hidden.UID)); len(found.Items) != 1 || found.Items[0].Name != hidden.UID {
 		t.Errorf("hidden by id: %+v", found)
+	}
+	// the uploaded preview clip is the level's preview
+	if w := get("/sonolus/levels/" + hidden.UID); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "/api/levels/"+hidden.UID+"/preview.ogg") {
+		t.Errorf("preview of the hidden level: %d %.300s", w.Code, w.Body)
+	}
+	if w := get("/api/levels/" + hidden.UID + "/preview.ogg"); w.Code != http.StatusOK {
+		t.Errorf("preview.ogg: %d", w.Code)
 	}
 	if found := listOf("type=" + uploadForm + "&keywords=" + url.QueryEscape("test chart")); len(found.Items) != 1 {
 		t.Errorf("keywords: %+v", found)
@@ -325,7 +373,8 @@ func TestUploadFlow(t *testing.T) {
 	if err != nil || strings.Join(names, " ") != "bgm.mp3 chart.json cover.png level.json.gz" {
 		t.Errorf("level directory: %v, %v", names, err)
 	}
-	if l, err := d.Level(ctx, answer.UID); err != nil || l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" {
+	if l, err := d.Level(ctx, answer.UID); err != nil || l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" ||
+		l.Difficulty != "expert" || !l.FullLength || l.PreviewFile != "" {
 		t.Errorf("stored level %+v, %v", l, err)
 	}
 
