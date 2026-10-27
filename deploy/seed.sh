@@ -14,7 +14,9 @@
 # Usage:
 #
 #   seed.sh            install / update every component to its requested version
-#   seed.sh --missing  only install the components the active file lacks
+#   seed.sh --missing  only install what the active file lacks: a component
+#                      it does not name (at the requested version), or the
+#                      version it names when that is not installed (a restore)
 #
 # Requested versions: NOTGARUPA_ENGINE_VERSION and
 # NOTGARUPA_{SKIN,EFFECT,PARTICLE,BACKGROUND}_GENERATOR_VERSION, a release tag
@@ -94,10 +96,11 @@ active() {
 }
 
 # want <component> <repo> <requested version>: the directory (relative to
-# $DATA) the component should use; with --missing, the active one if it exists
+# $DATA) the component should use; with --missing, the active one (installed
+# again at the same version when it is missing)
 want() {
 	current=$(active "$1")
-	if $missing_only && [ -n "$current" ] && [ -d "$DATA/$current" ]; then
+	if $missing_only && [ -n "$current" ]; then
 		echo "$current"
 		return
 	fi

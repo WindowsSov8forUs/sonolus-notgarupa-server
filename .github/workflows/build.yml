@@ -58,7 +58,7 @@ jobs:
       # the official BMS charts of levelconv/testdata/bms are not published;
       # their tests skip. -p 1: the database tests share one database
       - run: go test -count=1 -p 1 ./...
-      - run: sh -n deploy/seed.sh && sh -n deploy/entrypoint.sh
+      - run: for f in deploy/*.sh; do sh -n "$f"; done
 
   build:
     needs: test

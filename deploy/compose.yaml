@@ -13,6 +13,8 @@
 #   docker compose exec server /app/ngadmin levels
 #                                                 the uploaded levels (also: level <id>,
 #                                                 set <id> <status> [reason])
+#   ./backup.sh -k 14 / ./restore.sh <archive>    back up / restore the database, the
+#                                                 uploads and the versions (docs/BACKUP.md)
 name: notgarupa
 
 # Docker keeps container logs without a limit by default; rotate them.

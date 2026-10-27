@@ -5,6 +5,7 @@ NotGarupa 的谱面转换器与本地 Sonolus 服务器：把 GarupaEditor 的 G
 - 转换器设计：[docs/CONVERTER.md](docs/CONVERTER.md)
 - 数据库：[docs/DATABASE.md](docs/DATABASE.md)
 - 关卡上传（NotGarupa!）：[docs/UPLOAD.md](docs/UPLOAD.md)
+- 备份、恢复与搬迁：[docs/BACKUP.md](docs/BACKUP.md)
 - 输出的关卡数据格式由引擎约定：`sonolus-notgarupa-engine/docs/LEVEL_DATA.md`
 - 资源条目名由引擎约定：`sonolus-notgarupa-engine/docs/RESOURCE_CONTRACT.md`
 
@@ -63,12 +64,14 @@ docker compose exec server /app/launcher check             # 立即检测更新�
 docker compose exec server /app/launcher apply content     # 安装可用的引擎与资源包更新
 docker compose exec server /app/launcher apply server      # 安装可用的服务器更新
 docker compose exec server /app/launcher rollback          # 服务器退回上一版本
+./backup.sh -k 14                                          # 备份数据库、上传的关卡与版本状态（见 docs/BACKUP.md）
+./restore.sh backups/notgarupa-<时间>.tar                   # 恢复到当前目录的部署
 ```
 
 - 数据库：compose 同时运行 PostgreSQL（服务 `db`，`postgres:17-alpine`），只在内部网络可达，数据在 `NOTGARUPA_PGDATA`（默认 `./pgdata`，与 `data/` 分开）；`.env` 中必须设置 `POSTGRES_PASSWORD`。目前用于记录 launcher 的更新事件，表结构与之后的关卡上传设计见 [docs/DATABASE.md](docs/DATABASE.md)。数据库不可达时服务照常运行。
 - 端口：服务器在容器内监听 8080，宿主的地址与端口由 `.env` 的 `NOTGARUPA_BIND`、`NOTGARUPA_PORT` 决定（默认 `0.0.0.0:8080`）。Sonolus 中添加 `http(s)://<地址>/official`、`/bestdori`、`/test`。
 - 上传：NotGarupa!（根路径）在 `/api/levels` 接收 GarupaEditor 上传的 Garupa JSON 谱面并提供关卡文件，需要 `.env` 的 `NOTGARUPA_UPLOAD_KEYS`（GarupaEditor 签名用的密钥）；大小与频率按带宽限制（`NOTGARUPA_UPLOAD_BANDWIDTH` × `NOTGARUPA_UPLOAD_TIMEOUT`、`NOTGARUPA_UPLOAD_INTERVAL`），审核接口保留（`NOTGARUPA_UPLOAD_MODERATION`、`/app/ngadmin`）。见 [docs/UPLOAD.md](docs/UPLOAD.md)。
-- 数据：全部状态在 `NOTGARUPA_DATA`（默认 `./data`）中。搬迁时停止服务后复制整个部署目录即可；`cache/` 可以不带。
+- 数据：服务器的状态在 `NOTGARUPA_DATA`（默认 `./data`）中，数据库在 `NOTGARUPA_PGDATA` 中。备份只需要数据库、上传的关卡与版本状态（`backup.sh`），引擎与资源包在恢复时重新生成；搬迁可以用备份与恢复，也可以停止服务后复制整个部署目录（`cache/` 可以不带）。见 [docs/BACKUP.md](docs/BACKUP.md)。
 
   | 路径 | 内容 |
   |---|---|
