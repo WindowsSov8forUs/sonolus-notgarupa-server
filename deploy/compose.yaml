@@ -15,6 +15,13 @@
 #                                                 set <id> <status> [reason])
 name: notgarupa
 
+# Docker keeps container logs without a limit by default; rotate them.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 services:
   server:
     image: ${NOTGARUPA_IMAGE:-ghcr.io/windowssov8forus/sonolus-notgarupa-server}:${NOTGARUPA_TAG:-latest}
@@ -58,6 +65,7 @@ services:
       - db
     restart: unless-stopped
     stop_grace_period: 40s
+    logging: *logging
 
   # reachable only from the other services; a separate directory from
   # ./data because the server's entrypoint owns ./data
@@ -76,6 +84,7 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    logging: *logging
 
   tunnel:
     profiles: [tunnel]
@@ -86,3 +95,4 @@ services:
     depends_on:
       - server
     restart: unless-stopped
+    logging: *logging
