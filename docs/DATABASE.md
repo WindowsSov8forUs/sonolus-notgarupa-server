@@ -24,18 +24,22 @@ launcher 为保持服务器最新所做的事，`launcher status`（最近 5 条
 | `from_version`、`to_version` | 版本（镜像中的 devserver 记为 `<版本> (image)`） |
 | `ok`、`message` | 是否成功；原因或错误 |
 
-## 关卡上传（计划）
+### `levels`、`level_moderation`（0002）
 
-开放服务器自行接收关卡时增加的表，与现有三个来源并列为第四个 Sonolus 服务器（例如 `/custom`）。流程：Sonolus 认证（`ServiceUserProfile`）→ 上传谱面与歌曲、封面 → 登记并排队 → worker 转换（`levelconv`：Bestdori v2 / Garupa JSON / BMS → LevelData）→ 关卡出现在列表中。
+从 GarupaEditor 上传到 NotGarupa! 的关卡（接口、签名与限制见 [UPLOAD.md](UPLOAD.md)）：
 
-| 表 | 内容 |
+| 列 | 内容 |
 |---|---|
-| `users` | Sonolus 账号：id、handle、昵称、首次与最近登录时间 |
-| `levels` | 关卡：所有者、标题、艺术家、评级、标签、描述、可见性（公开 / 隐藏 / 草稿）、状态、创建与更新时间 |
-| `level_revisions` | 每次上传的原始谱面：格式（Bestdori v2、Garupa JSON、BMS）、文件 hash、上传时间 |
-| `level_builds` | (revision, 转换器版本, 引擎 LevelData 版本) → 关卡数据 hash、统计、警告与错误；转换器或引擎升级后可批量重新转换 |
-| `level_files` | 歌曲、封面、预览：hash、大小、MIME |
-| `jobs` | 异步任务（转换、音频转码与截取预览、重新转换）：类型、参数、状态、尝试次数、错误；worker 用 `SELECT … FOR UPDATE SKIP LOCKED` 领取，不需要另外的队列服务 |
-| （以后）`level_results`、`likes`、`reports` | 成绩、点赞、举报与审核 |
+| `id` | 8 个字符的随机 ID，也是 Sonolus 中的关卡名 |
+| `title`、`artists`、`author`、`description`、`tags`、`rating` | 关卡信息 |
+| `hidden` | 不进入列表，只能按 ID 找到 |
+| `status` | `published`、`pending`、`rejected`、`removed`；只有 `published` 的关卡被提供 |
+| `chart`、`bgm`、`cover`、`data` | `data/uploads/` 中文件的 SHA-1：上传的 Garupa JSON、歌曲、封面、转换后的关卡数据 |
+| `converter`、`habahiro` | 关卡数据的转换器版本（旧版本在启动时重新转换）；是否为 `#HABAHIRO` 谱面 |
+| `client`、`created_at`、`updated_at` | 上传的客户端（User-Agent）与时间 |
 
-需要先决定的事：谁可以上传（所有 Sonolus 账号或邀请）、单个用户的数量与大小限制、是否需要审核后才公开、接受的谱面格式，以及第四个服务器的名称。
+`level_moderation` 记录每次状态变化：上传本身（`actor` 为 `upload`）与之后的审核或下架（`ngadmin`），附原因。
+
+## 以后
+
+有账号后增加 `users`（Sonolus 认证），关卡加上所有者；以及成绩、点赞、举报（`level_results`、`likes`、`reports`）。谱面转换在上传时同步完成，目前不需要任务队列；需要异步处理（音频转码、截取预览）时再增加 `jobs`（`SELECT … FOR UPDATE SKIP LOCKED`）。

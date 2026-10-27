@@ -154,10 +154,13 @@ func (s *site) build(config contentConfig, previous *contentSet) (*contentSet, e
 		levels.install(server)
 
 		handler := http.NewServeMux()
-		handler.HandleFunc(levels.resourceRoute(), levels.serveResource)
+		levels.routes(handler)
 		handler.Handle("/", server.Handler())
-		prefix := "/" + source.key
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, handler))
+		if source.path == "" {
+			mux.Handle("/", handler)
+		} else {
+			mux.Handle(source.path+"/", http.StripPrefix(source.path, handler))
+		}
 	}
 	if err := checkResources(config.Resources, config.Packs, s.names); err != nil {
 		return nil, err

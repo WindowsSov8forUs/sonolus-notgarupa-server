@@ -82,7 +82,7 @@ func newTest(engine, cacheDir string, ttl time.Duration) *testServer {
 	return t
 }
 
-func (t *testServer) resourceRoute() string { return "/ayachan/" }
+func (t *testServer) routes(mux *http.ServeMux) { mux.HandleFunc("/ayachan/", t.serveResource) }
 
 // install makes the server list the Ayachan test server's uploads.
 func (t *testServer) install(server *sonolusserver.Sonolus) {

@@ -19,7 +19,8 @@ ARG TARGETOS TARGETARCH VERSION=dev
 ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 RUN go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" -o /out/devserver ./cmd/devserver \
 	&& go build -trimpath -ldflags "-s -w" -o /out/levelconv ./cmd/levelconv \
-	&& go build -trimpath -ldflags "-s -w" -o /out/launcher ./cmd/launcher
+	&& go build -trimpath -ldflags "-s -w" -o /out/launcher ./cmd/launcher \
+	&& go build -trimpath -ldflags "-s -w" -o /out/ngadmin ./cmd/ngadmin
 
 FROM alpine:${ALPINE_VERSION}
 RUN apk add --no-cache ca-certificates curl jq su-exec tzdata \
@@ -28,7 +29,8 @@ COPY --from=build /out/ /app/
 COPY deploy/entrypoint.sh deploy/seed.sh /app/
 ENV NOTGARUPA_ADDR=:8080 \
 	NOTGARUPA_ACTIVE=/data/active.json \
-	NOTGARUPA_OFFICIAL_CACHE=/data/cache/official
+	NOTGARUPA_OFFICIAL_CACHE=/data/cache/official \
+	NOTGARUPA_UPLOADS=/data/uploads
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30m \

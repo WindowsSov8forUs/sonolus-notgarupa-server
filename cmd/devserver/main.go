@@ -60,6 +60,15 @@ func main() {
 	officialCache := flag.String("official-cache", ".cache/official", "cache directory of the Bestdori and Ayachan downloads and converted charts (/test uses its test/ subdirectory)")
 	officialTTL := flag.Duration("official-cache-ttl", 7*24*time.Hour, "remove /official and /bestdori cache files unused for this long")
 	testTTL := flag.Duration("test-cache-ttl", 24*time.Hour, "remove /test cache files unused for this long")
+	databaseURL := flag.String("database-url", "", "PostgreSQL connection string of the uploaded levels; empty uses the PG* variables when PGHOST is set")
+	uploadDir := flag.String("uploads", ".cache/uploads", "directory of the uploaded levels' files (by SHA-1)")
+	uploadKeys := flag.String("upload-keys", "", "comma-separated keys that GarupaEditor signs uploads with; empty disables uploads")
+	uploadBandwidth := flag.Int64("upload-bandwidth", 1<<20, "bytes per second one upload may use; with -upload-timeout it bounds the upload size")
+	uploadTimeout := flag.Duration("upload-timeout", time.Minute, "how long one upload may take")
+	uploadInterval := flag.Duration("upload-interval", time.Minute, "a client may start one upload per interval")
+	uploadConcurrency := flag.Int("upload-concurrency", 1, "uploads received at once")
+	uploadClientIP := flag.String("upload-client-ip", "", "request header with the client address behind a proxy (e.g. CF-Connecting-IP); empty uses the connection's")
+	uploadModeration := flag.String("upload-moderation", "auto", "auto publishes uploads; manual keeps them pending until reviewed (cmd/ngadmin)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Var(&packs, "pack", "sonolus pack directory to load (repeatable; "+envName("pack")+" is a comma-separated list)")
 	flag.Parse()
@@ -77,10 +86,28 @@ func main() {
 	if err != nil {
 		log.Fatalf("official: %v", err)
 	}
+	var keys [][]byte
+	for _, key := range strings.Split(*uploadKeys, ",") {
+		if key = strings.TrimSpace(key); key != "" {
+			keys = append(keys, []byte(key))
+		}
+	}
+	uploaded, err := newUploads(names.Name, uploadConfig{dir: *uploadDir, keys: keys, bandwidth: *uploadBandwidth,
+		timeout: *uploadTimeout, interval: *uploadInterval, concurrency: *uploadConcurrency,
+		clientIP: *uploadClientIP, moderation: *uploadModeration})
+	if err != nil {
+		log.Fatalf("uploads: %v", err)
+	}
+	if *databaseURL != "" || os.Getenv("PGHOST") != "" {
+		go uploaded.connect(context.Background(), *databaseURL)
+	} else {
+		log.Printf("uploads: no database; the NotGarupa! server lists no levels")
+	}
 	s := &site{names: names, sources: map[string]levels{
-		"official": official,                                                    // official charts from Bestdori (official.go)
-		"bestdori": newCommunity(names.Name, *officialCache, *officialTTL),      // community charts from Bestdori (community.go)
-		"test":     newTest(names.Name, testCacheDir(*officialCache), *testTTL), // the Ayachan test server (test.go)
+		"official":  official,                                                    // official charts from Bestdori (official.go)
+		"bestdori":  newCommunity(names.Name, *officialCache, *officialTTL),      // community charts from Bestdori (community.go)
+		"test":      newTest(names.Name, testCacheDir(*officialCache), *testTTL), // the Ayachan test server (test.go)
+		"notgarupa": uploaded,                                                    // levels uploaded from GarupaEditor (uploads.go)
 	}}
 	config := func() (contentConfig, []byte, error) {
 		if *active != "" {

@@ -1,0 +1,44 @@
+-- Levels uploaded from GarupaEditor to the NotGarupa! server. The files
+-- (the uploaded Garupa JSON, the song, the cover and the converted level data)
+-- are in data/uploads by SHA-1; the columns hold those hashes.
+CREATE TABLE levels (
+    -- the level's name and the id GarupaEditor shows after the upload
+    id          text PRIMARY KEY,
+    title       text NOT NULL,
+    artists     text NOT NULL,
+    author      text NOT NULL,
+    description text NOT NULL DEFAULT '',
+    tags        text[] NOT NULL DEFAULT '{}',
+    rating      integer NOT NULL,
+    -- left out of the lists; found by its id
+    hidden      boolean NOT NULL DEFAULT false,
+    -- published (listed and playable), pending (waiting for a review),
+    -- rejected, removed
+    status      text NOT NULL,
+    chart       text NOT NULL,
+    bgm         text NOT NULL,
+    cover       text NOT NULL,
+    data        text NOT NULL,
+    -- the converter version that made data; older data is converted again
+    converter   text NOT NULL,
+    habahiro    boolean NOT NULL,
+    -- the uploading client (User-Agent)
+    client      text NOT NULL DEFAULT '',
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX levels_listed ON levels (created_at DESC) WHERE status = 'published' AND NOT hidden;
+
+-- Every status change: the upload itself and each review or removal.
+CREATE TABLE level_moderation (
+    id       bigserial PRIMARY KEY,
+    level_id text NOT NULL REFERENCES levels (id),
+    at       timestamptz NOT NULL DEFAULT now(),
+    status   text NOT NULL,
+    -- upload, or who changed it
+    actor    text NOT NULL,
+    reason   text NOT NULL DEFAULT ''
+);
+
+CREATE INDEX level_moderation_level ON level_moderation (level_id, at DESC);

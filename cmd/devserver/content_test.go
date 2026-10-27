@@ -23,9 +23,8 @@ func init() { gin.SetMode(gin.ReleaseMode) }
 // stubLevels is a level source without levels.
 type stubLevels struct{}
 
-func (stubLevels) install(*sonolusserver.Sonolus)                   {}
-func (stubLevels) resourceRoute() string                            { return "/stub/" }
-func (stubLevels) serveResource(http.ResponseWriter, *http.Request) {}
+func (stubLevels) install(*sonolusserver.Sonolus) {}
+func (stubLevels) routes(*http.ServeMux)          {}
 
 var testNames = engineNames{Name: "ex-garupa", Skin: "s", Background: "b", Effect: "e", Particle: "p"}
 
@@ -101,7 +100,9 @@ func writeEngine(t *testing.T, dir, configuration string, sprites ...string) {
 }
 
 func testSite() *site {
-	return &site{names: testNames, sources: map[string]levels{"official": stubLevels{}, "bestdori": stubLevels{}, "test": stubLevels{}}}
+	return &site{names: testNames, sources: map[string]levels{
+		"official": stubLevels{}, "bestdori": stubLevels{}, "test": stubLevels{}, "notgarupa": stubLevels{},
+	}}
 }
 
 func get(s *site, path string) *httptest.ResponseRecorder {
@@ -157,11 +158,11 @@ func TestSiteReload(t *testing.T) {
 	if two != crypto.Hash([]byte("two")) {
 		t.Fatalf("after reload: configuration hash %s", two)
 	}
-	for _, source := range []string{"official", "bestdori", "test"} {
+	for _, source := range levelSources {
 		for hash, want := range map[string]string{one: "one", two: "two"} {
-			w := get(s, "/"+source+"/sonolus/repository/"+hash)
+			w := get(s, source.path+"/sonolus/repository/"+hash)
 			if w.Code != http.StatusOK || w.Body.String() != want {
-				t.Errorf("/%s repository %s: %d %q, want %q", source, hash, w.Code, w.Body, want)
+				t.Errorf("%s repository %s: %d %q, want %q", source.key, hash, w.Code, w.Body, want)
 			}
 		}
 	}

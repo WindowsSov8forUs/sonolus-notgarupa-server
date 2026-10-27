@@ -85,7 +85,7 @@ func newCommunity(engine, cacheDir string, ttl time.Duration) *community {
 	return c
 }
 
-func (c *community) resourceRoute() string { return "/community/" }
+func (c *community) routes(mux *http.ServeMux) { mux.HandleFunc("/community/", c.serveResource) }
 
 // install makes the server list Bestdori's community charts.
 func (c *community) install(server *sonolusserver.Sonolus) {

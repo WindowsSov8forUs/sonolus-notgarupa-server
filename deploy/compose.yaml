@@ -10,6 +10,9 @@
 #   docker compose exec server /app/launcher status
 #                                                 versions and available updates (also: check,
 #                                                 apply content|server, rollback)
+#   docker compose exec server /app/ngadmin levels
+#                                                 the uploaded levels (also: level <id>,
+#                                                 set <id> <status> [reason])
 name: notgarupa
 
 services:
@@ -33,6 +36,13 @@ services:
       NOTGARUPA_UPDATE_CONTENT: ${NOTGARUPA_UPDATE_CONTENT:-auto}
       NOTGARUPA_UPDATE_SERVER: ${NOTGARUPA_UPDATE_SERVER:-notify}
       NOTGARUPA_GITHUB_TOKEN: ${NOTGARUPA_GITHUB_TOKEN:-}
+      NOTGARUPA_UPLOAD_KEYS: ${NOTGARUPA_UPLOAD_KEYS:-}
+      NOTGARUPA_UPLOAD_BANDWIDTH: ${NOTGARUPA_UPLOAD_BANDWIDTH:-1048576}
+      NOTGARUPA_UPLOAD_TIMEOUT: ${NOTGARUPA_UPLOAD_TIMEOUT:-1m}
+      NOTGARUPA_UPLOAD_INTERVAL: ${NOTGARUPA_UPLOAD_INTERVAL:-1m}
+      NOTGARUPA_UPLOAD_CONCURRENCY: ${NOTGARUPA_UPLOAD_CONCURRENCY:-1}
+      NOTGARUPA_UPLOAD_CLIENT_IP: ${NOTGARUPA_UPLOAD_CLIENT_IP:-}
+      NOTGARUPA_UPLOAD_MODERATION: ${NOTGARUPA_UPLOAD_MODERATION:-auto}
       # the database (libpq variables)
       PGHOST: db
       PGUSER: notgarupa

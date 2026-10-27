@@ -1,0 +1,294 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"image"
+	"image/png"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
+	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
+)
+
+const testUploadKey = "test-upload-key"
+
+// uploadRequest is a GarupaEditor upload: the multipart form and, with a
+// key, the signature headers (as GarupaEditor signs them).
+func uploadRequest(t *testing.T, key string, fields map[string]string, files map[string][]byte, at time.Time, nonce string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for _, name := range uploadFields {
+		if v, ok := fields[name]; ok {
+			form.WriteField(name, v)
+		}
+	}
+	for _, name := range uploadFiles {
+		if data, ok := files[name]; ok {
+			w, _ := form.CreateFormFile(name, name)
+			w.Write(data)
+		}
+	}
+	form.Close()
+	r := httptest.NewRequest(http.MethodPost, "/sonolus/levels", &body)
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	r.Header.Set("User-Agent", "GarupaEditor/test")
+	if key != "" {
+		timestamp := strconv.FormatInt(at.Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write(uploadMessage(timestamp, nonce, fields, files))
+		r.Header.Set("X-NotGarupa-Timestamp", timestamp)
+		r.Header.Set("X-NotGarupa-Nonce", nonce)
+		r.Header.Set("X-NotGarupa-Signature", hex.EncodeToString(mac.Sum(nil)))
+	}
+	return r
+}
+
+func testUpload(t *testing.T) (map[string]string, map[string][]byte) {
+	t.Helper()
+	chart, err := os.ReadFile("../../levelconv/testdata/extensions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cover bytes.Buffer
+	png.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 4, 4)))
+	fields := map[string]string{"title": "Test Chart", "rating": "27", "artists": "Someone", "author": "Charter",
+		"description": "A test.", "tags": `["test","extension"]`}
+	files := map[string][]byte{"chart": chart, "bgm": append([]byte("ID3\x04\x00\x00"), make([]byte, 64)...), "cover": cover.Bytes()}
+	return fields, files
+}
+
+func testUploads(t *testing.T, cfg uploadConfig) *uploads {
+	t.Helper()
+	cfg.dir = t.TempDir()
+	if cfg.keys == nil {
+		cfg.keys = [][]byte{[]byte("old-key"), []byte(testUploadKey)}
+	}
+	if cfg.bandwidth == 0 {
+		cfg.bandwidth = 1 << 20
+	}
+	if cfg.timeout == 0 {
+		cfg.timeout = time.Minute
+	}
+	cfg.concurrency = max(cfg.concurrency, 1)
+	if cfg.moderation == "" {
+		cfg.moderation = "auto"
+	}
+	u, err := newUploads("ex-garupa", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestUploadSignature(t *testing.T) {
+	u := testUploads(t, uploadConfig{})
+	fields, files := testUpload(t)
+	now := time.Now()
+	read := func(r *http.Request) (map[string]string, map[string][]byte) {
+		f, fl, err := readUpload(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, fl
+	}
+	check := func(name string, r *http.Request, wantOK bool) {
+		t.Helper()
+		f, fl := read(r)
+		if err := u.verify(r, f, fl, now); (err == nil) != wantOK {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	check("signed", uploadRequest(t, testUploadKey, fields, files, now, "nonce-0000000000001"), true)
+	check("replayed", uploadRequest(t, testUploadKey, fields, files, now, "nonce-0000000000001"), false)
+	check("unsigned", uploadRequest(t, "", fields, files, now, ""), false)
+	check("other key", uploadRequest(t, "wrong", fields, files, now, "nonce-0000000000002"), false)
+	check("old", uploadRequest(t, testUploadKey, fields, files, now.Add(-6*time.Minute), "nonce-0000000000003"), false)
+	check("short nonce", uploadRequest(t, testUploadKey, fields, files, now, "abc"), false)
+
+	// a part changed after signing
+	r := uploadRequest(t, testUploadKey, fields, files, now, "nonce-0000000000004")
+	f, fl := read(r)
+	fl["chart"] = append(fl["chart"], ' ')
+	if err := u.verify(r, f, fl, now); err == nil {
+		t.Error("a changed chart must fail")
+	}
+}
+
+func TestUploadInterval(t *testing.T) {
+	u := testUploads(t, uploadConfig{interval: time.Minute})
+	now := time.Now()
+	if wait := u.admit("1.2.3.4", now); wait != 0 {
+		t.Fatalf("first upload waits %s", wait)
+	}
+	if wait := u.admit("1.2.3.4", now.Add(20*time.Second)); wait != 40*time.Second {
+		t.Errorf("second upload waits %s, want 40s", wait)
+	}
+	if wait := u.admit("5.6.7.8", now.Add(20*time.Second)); wait != 0 {
+		t.Errorf("another client waits %s", wait)
+	}
+	if wait := u.admit("1.2.3.4", now.Add(time.Minute)); wait != 0 {
+		t.Errorf("after the interval: waits %s", wait)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.RemoteAddr = "10.0.0.1:5000"
+	r.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	if got := u.clientOf(r); got != "10.0.0.1" {
+		t.Errorf("client without a header setting: %s", got)
+	}
+	u.cfg.clientIP = "CF-Connecting-IP"
+	if got := u.clientOf(r); got != "203.0.113.9" {
+		t.Errorf("client from the header: %s", got)
+	}
+}
+
+// TestUploadFlow uploads through the HTTP routes and reads the levels back
+// through the Sonolus server (NOTGARUPA_TEST_DATABASE_URL).
+func TestUploadFlow(t *testing.T) {
+	databaseURL := os.Getenv("NOTGARUPA_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("NOTGARUPA_TEST_DATABASE_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	d, err := db.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Pool.Exec(ctx, "TRUNCATE levels, level_moderation"); err != nil {
+		t.Fatal(err)
+	}
+	u := testUploads(t, uploadConfig{})
+	u.db.Store(d)
+	server := sonolusserver.New(sonolusserver.Options{})
+	u.install(server)
+	mux := http.NewServeMux()
+	u.routes(mux)
+	mux.Handle("/", server.Handler())
+	do := func(r *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	nonce := 0
+	post := func(key string, fields map[string]string, files map[string][]byte) *httptest.ResponseRecorder {
+		nonce++
+		return do(uploadRequest(t, key, fields, files, time.Now(), "flow-nonce-"+strconv.Itoa(1000000+nonce)))
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		return do(httptest.NewRequest(http.MethodGet, path, nil))
+	}
+	fields, files := testUpload(t)
+
+	if w := post("", fields, files); w.Code != http.StatusUnauthorized {
+		t.Errorf("unsigned: %d %s", w.Code, w.Body)
+	}
+	bad := map[string][]byte{"chart": []byte(`[{"type":"Single","beat":0,"lane":9}]`), "bgm": files["bgm"], "cover": files["cover"]}
+	if w := post(testUploadKey, fields, bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Garupa JSON") {
+		t.Errorf("invalid chart: %d %s", w.Code, w.Body)
+	}
+	notImage := map[string][]byte{"chart": files["chart"], "bgm": files["bgm"], "cover": []byte("not an image")}
+	if w := post(testUploadKey, fields, notImage); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cover") {
+		t.Errorf("invalid cover: %d %s", w.Code, w.Body)
+	}
+
+	w := post(testUploadKey, fields, files)
+	var answer struct{ UID, Status string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || len(answer.UID) != 8 || answer.Status != db.StatusPublished {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	hiddenFields := map[string]string{}
+	for k, v := range fields {
+		hiddenFields[k] = v
+	}
+	hiddenFields["hidden"], hiddenFields["title"] = "true", "Hidden Chart"
+	w = post(testUploadKey, hiddenFields, files)
+	var hidden struct{ UID string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &hidden) != nil {
+		t.Fatalf("hidden upload: %d %s", w.Code, w.Body)
+	}
+
+	type list struct {
+		PageCount int
+		Items     []struct {
+			Name string
+			Data struct{ Hash, URL string }
+			Tags []struct{ Title string }
+		}
+	}
+	listOf := func(query string) list {
+		t.Helper()
+		w := get("/sonolus/levels/list?" + query)
+		var l list
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &l) != nil {
+			t.Fatalf("list %s: %d %s", query, w.Code, w.Body)
+		}
+		return l
+	}
+	all := listOf("")
+	if len(all.Items) != 1 || all.Items[0].Name != answer.UID || all.Items[0].Tags[0].Title != "test" {
+		t.Errorf("listed: %+v", all)
+	}
+	if found := listOf("type=" + uploadForm + "&id=" + strings.ToUpper(hidden.UID)); len(found.Items) != 1 || found.Items[0].Name != hidden.UID {
+		t.Errorf("hidden by id: %+v", found)
+	}
+	if found := listOf("type=" + uploadForm + "&keywords=" + url.QueryEscape("test chart")); len(found.Items) != 1 {
+		t.Errorf("keywords: %+v", found)
+	}
+	if w := get("/sonolus/levels/" + answer.UID); w.Code != http.StatusOK {
+		t.Errorf("details: %d", w.Code)
+	}
+	data := get(all.Items[0].Data.URL)
+	if data.Code != http.StatusOK || data.Body.Len() == 0 || !strings.HasPrefix(all.Items[0].Data.URL, "/uploads/") {
+		t.Errorf("level data %s: %d", all.Items[0].Data.URL, data.Code)
+	}
+	if chart := get("/sonolus/levels/" + answer.UID + "/chart.json"); chart.Code != http.StatusOK || !bytes.Equal(chart.Body.Bytes(), files["chart"]) {
+		t.Errorf("chart.json: %d", chart.Code)
+	}
+	if l, err := d.Level(ctx, answer.UID); err != nil || !l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" {
+		t.Errorf("stored level %+v, %v", l, err)
+	}
+
+	// removed: neither listed nor served
+	if err := d.SetLevelStatus(ctx, answer.UID, db.StatusRemoved, "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if w := get("/sonolus/levels/" + answer.UID); w.Code != http.StatusNotFound {
+		t.Errorf("details of a removed level: %d", w.Code)
+	}
+	if listOf("").Items != nil && len(listOf("").Items) != 0 {
+		t.Errorf("a removed level is listed")
+	}
+	if w := get("/sonolus/levels/" + answer.UID + "/chart.json"); w.Code != http.StatusNotFound {
+		t.Errorf("chart of a removed level: %d", w.Code)
+	}
+
+	// the size bound: 1 KiB/s for 1 s
+	u.cfg.bandwidth, u.cfg.timeout = 1024, time.Second
+	if w := post(testUploadKey, fields, files); w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("too large: %d %s", w.Code, w.Body)
+	}
+	// manual moderation: pending, not listed
+	u.cfg.bandwidth, u.cfg.timeout, u.cfg.moderation = 1<<20, time.Minute, "manual"
+	w = post(testUploadKey, fields, files)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), db.StatusPending) {
+		t.Errorf("manual moderation: %d %s", w.Code, w.Body)
+	}
+	if n := len(listOf("").Items); n != 0 {
+		t.Errorf("%d pending level(s) listed", n)
+	}
+}

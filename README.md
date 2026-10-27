@@ -4,6 +4,7 @@ NotGarupa 的谱面转换器与本地 Sonolus 服务器：把 GarupaEditor 的 G
 
 - 转换器设计：[docs/CONVERTER.md](docs/CONVERTER.md)
 - 数据库：[docs/DATABASE.md](docs/DATABASE.md)
+- 关卡上传（NotGarupa!）：[docs/UPLOAD.md](docs/UPLOAD.md)
 - 输出的关卡数据格式由引擎约定：`sonolus-notgarupa-engine/docs/LEVEL_DATA.md`
 - 资源条目名由引擎约定：`sonolus-notgarupa-engine/docs/RESOURCE_CONTRACT.md`
 
@@ -17,7 +18,8 @@ NotGarupa 的谱面转换器与本地 Sonolus 服务器：把 GarupaEditor 的 G
 | `cmd/fullmusic` | 从官方 master 重新生成全长曲列表 `levelconv/fullmusic_gen.go` |
 | `cmd/devserver` | 本地 Sonolus 服务器：引擎 + 资源包 + 测试关卡 |
 | `cmd/launcher` | 容器中运行 devserver 的常驻进程：监听端口、检测更新、零停机切换服务器版本 |
-| `db/` | PostgreSQL：连接、嵌入的迁移（`db/migrations/`）、更新事件 |
+| `db/` | PostgreSQL：连接、嵌入的迁移（`db/migrations/`）、更新事件、上传的关卡 |
+| `cmd/ngadmin` | 上传关卡的管理命令：列出、查看、改变状态（审核、下架） |
 | `Dockerfile`、`deploy/` | 服务器镜像与 Docker Compose 部署（见「Docker 部署」） |
 
 ```sh
@@ -65,6 +67,7 @@ docker compose exec server /app/launcher rollback          # 服务器退回上�
 
 - 数据库：compose 同时运行 PostgreSQL（服务 `db`，`postgres:17-alpine`），只在内部网络可达，数据在 `NOTGARUPA_PGDATA`（默认 `./pgdata`，与 `data/` 分开）；`.env` 中必须设置 `POSTGRES_PASSWORD`。目前用于记录 launcher 的更新事件，表结构与之后的关卡上传设计见 [docs/DATABASE.md](docs/DATABASE.md)。数据库不可达时服务照常运行。
 - 端口：服务器在容器内监听 8080，宿主的地址与端口由 `.env` 的 `NOTGARUPA_BIND`、`NOTGARUPA_PORT` 决定（默认 `0.0.0.0:8080`）。Sonolus 中添加 `http(s)://<地址>/official`、`/bestdori`、`/test`。
+- 上传：NotGarupa!（根路径）接收 GarupaEditor 上传的 Garupa JSON 谱面，需要 `.env` 的 `NOTGARUPA_UPLOAD_KEYS`（GarupaEditor 签名用的密钥）；大小与频率按带宽限制（`NOTGARUPA_UPLOAD_BANDWIDTH` × `NOTGARUPA_UPLOAD_TIMEOUT`、`NOTGARUPA_UPLOAD_INTERVAL`），审核接口保留（`NOTGARUPA_UPLOAD_MODERATION`、`/app/ngadmin`）。见 [docs/UPLOAD.md](docs/UPLOAD.md)。
 - 数据：全部状态在 `NOTGARUPA_DATA`（默认 `./data`）中。搬迁时停止服务后复制整个部署目录即可；`cache/` 可以不带。
 
   | 路径 | 内容 |
@@ -73,6 +76,7 @@ docker compose exec server /app/launcher rollback          # 服务器退回上�
   | `engine/<tag>/` | 引擎 dist（Engine*、`resources.json`、`manifest.json`） |
   | `packs/<类型>/<tag>/` | 资源包的 `db.json`（与 `garupa-axes.json`）；`repository` 链接到 `../../../store` |
   | `store/` | 所有版本资源包的资源文件，按 sha1 存放，版本之间共用 |
+  | `uploads/` | 上传的关卡文件（谱面、歌曲、封面、关卡数据），按 sha1 存放 |
   | `cache/official/`、`cache/generator/` | Bestdori 与 Ayachan 缓存；生成器的下载缓存 |
 
 - 引擎与资源包：`seed.sh` 从各项目的 GitHub Release 下载引擎 dist（`ex-garupa-dist_<版本>.tar.gz`）与四个生成器，按 Release 的 `checksums.txt` 校验，生成资源包，把资源文件并入 `store/`（未改变的条目不占新空间），最后原子地替换 `active.json`。已安装的版本跳过。每种组件保留最近安装的 3 个版本（当前版本总是保留），`store/` 中不再被保留版本引用的文件随之删除。启动时只补齐 `active.json` 缺少的组件（`NOTGARUPA_SEED=never` 跳过），生成器运行完即退出，不常驻。第一次生成需要联网（Bestdori、官方 CDN），皮肤包约 1.3 GB，8 核约 10 分钟；内存不足时用 `NOTGARUPA_GENERATOR_JOBS` 减少并行条目数。同一时间只运行一个 `seed`。
@@ -106,7 +110,7 @@ go run ./cmd/devserver \
 
 ### 关卡来源
 
-关卡按来源分成三个互相独立的 Sonolus 服务器：`/official`（官方谱面）、`/bestdori`（Bestdori 社区谱面）、`/test`（测试服谱面），与 GarupaEditor 的分类相同。在 Sonolus 中分别添加 `http(s)://<地址>/official` 等三个服务器；客户端在服务器地址后接 `/sonolus/info` 等路径，资源 URL（`/sonolus/repository/…`）按规范相对于服务器地址解析，所以每个服务器只提供自己的关卡。资源包、引擎、组合搜索与 HABAHIRO 处理三者相同。三个服务器都不在本地保存关卡：`/official` 与 `/bestdori` 的关卡直接来自 Bestdori，`/test` 的关卡直接来自 Ayachan 测试服。
+关卡按来源分成四个互相独立的 Sonolus 服务器：`/official`（官方谱面）、`/bestdori`（Bestdori 社区谱面）、`/test`（测试服谱面），与 GarupaEditor 的分类相同；以及根路径上的「NotGarupa!」（从 GarupaEditor 上传的谱面，见 [docs/UPLOAD.md](docs/UPLOAD.md)）。在 Sonolus 中分别添加 `http(s)://<地址>/official` 等服务器（NotGarupa! 为 `http(s)://<地址>`）；客户端在服务器地址后接 `/sonolus/info` 等路径，资源 URL（`/sonolus/repository/…`）按规范相对于服务器地址解析，所以每个服务器只提供自己的关卡。资源包、引擎、组合搜索与 HABAHIRO 处理四者相同。前三个服务器不在本地保存关卡：`/official` 与 `/bestdori` 的关卡直接来自 Bestdori，`/test` 的关卡直接来自 Ayachan 测试服；NotGarupa! 的关卡保存在数据库与 `-uploads` 目录中。
 
 ### 官方关卡（`/official`）
 

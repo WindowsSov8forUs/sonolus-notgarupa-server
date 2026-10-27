@@ -99,7 +99,7 @@ func newOfficial(engine, cacheDir string, ttl time.Duration) (*official, error) 
 	return o, nil
 }
 
-func (o *official) resourceRoute() string { return "/garupa/" }
+func (o *official) routes(mux *http.ServeMux) { mux.HandleFunc("/garupa/", o.serveResource) }
 
 // install replaces the server's levels with the Bestdori catalog.
 func (o *official) install(server *sonolusserver.Sonolus) {
