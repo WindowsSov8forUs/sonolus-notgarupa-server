@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,12 +58,12 @@ func uploadRequest(t *testing.T, key string, fields map[string]string, files map
 	return r
 }
 
+// testChart is a minimal Garupa JSON chart.
+const testChart = `[{"type":"BPM","beat":0,"value":120},{"type":"Single","beat":1,"lane":3},{"type":"Flick","beat":2,"lane":4}]`
+
 func testUpload(t *testing.T) (map[string]string, map[string][]byte) {
 	t.Helper()
-	chart, err := os.ReadFile("../../levelconv/testdata/extensions.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	chart := []byte(testChart)
 	var cover bytes.Buffer
 	png.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 4, 4)))
 	fields := map[string]string{"title": "Test Chart", "rating": "27", "artists": "Someone", "author": "Charter",
@@ -128,6 +129,25 @@ func TestUploadSignature(t *testing.T) {
 	}
 }
 
+func TestConvertGarupa(t *testing.T) {
+	for file, want := range map[string]bool{"": false, "../../levelconv/testdata/extensions.json": true} {
+		chart := []byte(testChart)
+		if file != "" {
+			var err error
+			if chart, err = os.ReadFile(file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, habahiro, err := convertGarupa(chart)
+		if err != nil || len(data) == 0 || habahiro != want {
+			t.Errorf("%q: %d bytes, HABAHIRO %v, %v", file, len(data), habahiro, err)
+		}
+	}
+	if _, _, err := convertGarupa([]byte(`{"notes": []}`)); err == nil {
+		t.Error("a Bestdori-style object must fail")
+	}
+}
+
 func TestUploadInterval(t *testing.T) {
 	u := testUploads(t, uploadConfig{interval: time.Minute})
 	now := time.Now()
@@ -173,8 +193,19 @@ func TestUploadFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := testUploads(t, uploadConfig{})
+	u.engine = testNames.Name
 	u.db.Store(d)
+	// the levels' engine, with the items it uses
+	dir := t.TempDir()
 	server := sonolusserver.New(sonolusserver.Options{})
+	writePack(t, filepath.Join(dir, "pack"), "A")
+	if err := server.Load(filepath.Join(dir, "pack")); err != nil {
+		t.Fatal(err)
+	}
+	writeEngine(t, filepath.Join(dir, "engine"), "configuration", "A")
+	if _, _, err := addEngine(server, filepath.Join(dir, "engine"), testNames); err != nil {
+		t.Fatal(err)
+	}
 	u.install(server)
 	mux := http.NewServeMux()
 	u.routes(mux)
@@ -259,7 +290,7 @@ func TestUploadFlow(t *testing.T) {
 	if chart := get("/sonolus/levels/" + answer.UID + "/chart.json"); chart.Code != http.StatusOK || !bytes.Equal(chart.Body.Bytes(), files["chart"]) {
 		t.Errorf("chart.json: %d", chart.Code)
 	}
-	if l, err := d.Level(ctx, answer.UID); err != nil || !l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" {
+	if l, err := d.Level(ctx, answer.UID); err != nil || l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" {
 		t.Errorf("stored level %+v, %v", l, err)
 	}
 
