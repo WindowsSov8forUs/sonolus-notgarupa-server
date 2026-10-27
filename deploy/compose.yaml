@@ -1,6 +1,7 @@
 # NotGarupa server. Copy this directory (compose.yaml + .env) to the host,
-# then `docker compose up -d`. Settings live in .env (see .env.example);
-# all state lives in ${NOTGARUPA_DATA:-./data}.
+# then `docker compose up -d`. Settings live in .env (see .env.example; set
+# POSTGRES_PASSWORD); the state lives in ${NOTGARUPA_DATA:-./data} and the
+# database in ${NOTGARUPA_PGDATA:-./pgdata}.
 #
 #   docker compose up -d                          start (the first start generates the packs)
 #   docker compose run --rm server seed           update the engine and the packs (the server
@@ -32,13 +33,39 @@ services:
       NOTGARUPA_UPDATE_CONTENT: ${NOTGARUPA_UPDATE_CONTENT:-auto}
       NOTGARUPA_UPDATE_SERVER: ${NOTGARUPA_UPDATE_SERVER:-notify}
       NOTGARUPA_GITHUB_TOKEN: ${NOTGARUPA_GITHUB_TOKEN:-}
+      # the database (libpq variables)
+      PGHOST: db
+      PGUSER: notgarupa
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: notgarupa
+      PGSSLMODE: disable
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ${NOTGARUPA_DATA:-./data}:/data
     # reaps the generators' orphans if a seed is interrupted
     init: true
+    depends_on:
+      - db
     restart: unless-stopped
     stop_grace_period: 40s
+
+  # reachable only from the other services; a separate directory from
+  # ./data because the server's entrypoint owns ./data
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notgarupa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: notgarupa
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ${NOTGARUPA_PGDATA:-./pgdata}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "notgarupa", "-d", "notgarupa"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
 
   tunnel:
     profiles: [tunnel]

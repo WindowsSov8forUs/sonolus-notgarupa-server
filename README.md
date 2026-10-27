@@ -3,6 +3,7 @@
 NotGarupa 的谱面转换器与本地 Sonolus 服务器：把 GarupaEditor 的 Garupa JSON（以及 Bestdori 官方谱面 JSON）转换为 Ex-Garupa 引擎读取的 Sonolus LevelData，并在本地提供引擎、资源包与关卡。
 
 - 转换器设计：[docs/CONVERTER.md](docs/CONVERTER.md)
+- 数据库：[docs/DATABASE.md](docs/DATABASE.md)
 - 输出的关卡数据格式由引擎约定：`sonolus-notgarupa-engine/docs/LEVEL_DATA.md`
 - 资源条目名由引擎约定：`sonolus-notgarupa-engine/docs/RESOURCE_CONTRACT.md`
 
@@ -16,6 +17,7 @@ NotGarupa 的谱面转换器与本地 Sonolus 服务器：把 GarupaEditor 的 G
 | `cmd/fullmusic` | 从官方 master 重新生成全长曲列表 `levelconv/fullmusic_gen.go` |
 | `cmd/devserver` | 本地 Sonolus 服务器：引擎 + 资源包 + 测试关卡 |
 | `cmd/launcher` | 容器中运行 devserver 的常驻进程：监听端口、检测更新、零停机切换服务器版本 |
+| `db/` | PostgreSQL：连接、嵌入的迁移（`db/migrations/`）、更新事件 |
 | `Dockerfile`、`deploy/` | 服务器镜像与 Docker Compose 部署（见「Docker 部署」） |
 
 ```sh
@@ -53,13 +55,15 @@ docker compose up -d                     # 启动；第一次启动先安装引�
 docker compose logs -f server
 docker compose run --rm server seed      # 把引擎与资源包更新到 .env 指定的版本（默认最新 Release），服务器自动切换
 docker compose --profile tunnel up -d    # 同时运行 Cloudflare 命名隧道（.env 的 CLOUDFLARE_TUNNEL_TOKEN）
-docker compose exec server /app/launcher status            # 版本、可用更新、失败的版本
+docker compose exec server /app/launcher status            # 版本、可用更新、失败的版本、最近的事件
+docker compose exec server /app/launcher history 50        # 最近 50 条更新事件
 docker compose exec server /app/launcher check             # 立即检测更新（按策略安装）
 docker compose exec server /app/launcher apply content     # 安装可用的引擎与资源包更新
 docker compose exec server /app/launcher apply server      # 安装可用的服务器更新
 docker compose exec server /app/launcher rollback          # 服务器退回上一版本
 ```
 
+- 数据库：compose 同时运行 PostgreSQL（服务 `db`，`postgres:17-alpine`），只在内部网络可达，数据在 `NOTGARUPA_PGDATA`（默认 `./pgdata`，与 `data/` 分开）；`.env` 中必须设置 `POSTGRES_PASSWORD`。目前用于记录 launcher 的更新事件，表结构与之后的关卡上传设计见 [docs/DATABASE.md](docs/DATABASE.md)。数据库不可达时服务照常运行。
 - 端口：服务器在容器内监听 8080，宿主的地址与端口由 `.env` 的 `NOTGARUPA_BIND`、`NOTGARUPA_PORT` 决定（默认 `0.0.0.0:8080`）。Sonolus 中添加 `http(s)://<地址>/official`、`/bestdori`、`/test`。
 - 数据：全部状态在 `NOTGARUPA_DATA`（默认 `./data`）中。搬迁时停止服务后复制整个部署目录即可；`cache/` 可以不带。
 

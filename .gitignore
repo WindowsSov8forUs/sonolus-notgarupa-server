@@ -5,4 +5,5 @@
 /.cache/
 # a local deployment made from deploy/
 /deploy/data/
+/deploy/pgdata/
 /deploy/.env

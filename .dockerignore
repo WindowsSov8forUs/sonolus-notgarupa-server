@@ -4,5 +4,6 @@
 testdata
 levelconv/testdata
 deploy/data
+deploy/pgdata
 deploy/.env
 *.md

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
 )
 
 // crashWindow is how long after an update to a new server version a crash
@@ -30,13 +32,15 @@ type launcher struct {
 	listener *os.File
 	image    string // the image devserver's version
 
-	op sync.Mutex // one update or rollback at a time
+	op     sync.Mutex // one update or rollback at a time
+	events *eventLog
 
-	mu       sync.Mutex // guards the fields below
-	st       state
-	current  *child
-	upgraded time.Time // when an update last switched to a new server version
-	status   updateStatus
+	mu        sync.Mutex // guards the fields below
+	st        state
+	current   *child
+	upgraded  time.Time // when an update last switched to a new server version
+	status    updateStatus
+	announced map[string]string // component → release last reported available
 }
 
 // child is a running devserver.
@@ -47,6 +51,7 @@ type child struct {
 	done     chan struct{} // closed when it has exited
 	err      error
 	stopping atomic.Bool
+	crashed  bool // the crash is recorded; restarts are being retried
 }
 
 func run(cfg config, args []string) error {
@@ -59,7 +64,7 @@ func run(cfg config, args []string) error {
 		return err
 	}
 	ln.Close() // file holds its own descriptor of the socket
-	l := &launcher{cfg: cfg, args: args, listener: file}
+	l := &launcher{cfg: cfg, args: args, listener: file, events: newEventLog()}
 	if l.st, err = loadState(cfg); err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
@@ -68,6 +73,9 @@ func run(cfg config, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if databaseConfigured(cfg.database) {
+		go l.events.run(ctx, cfg.database)
+	}
 
 	first, err := l.startFirst()
 	if err != nil {
@@ -117,6 +125,7 @@ func (l *launcher) startFirst() (*child, error) {
 	c, err := l.start(tag)
 	if err != nil && tag != "" {
 		log.Printf("server %s: %v; using the image's devserver %s", tag, err, l.image)
+		l.event("server", "rollback", tag, versionName("", l.image), err)
 		l.mu.Lock()
 		l.st.markBad("server", tag)
 		l.st.Previous, l.st.Server = tag, ""
@@ -147,6 +156,7 @@ func (l *launcher) restorePreviousContent() bool {
 		return false
 	}
 	log.Printf("the server refused the active content (%s); restoring the previous active file", status.Error)
+	l.events.add(db.UpdateEvent{Component: "content", Action: "refuse", Message: "at startup: " + status.Error})
 	if err := writeAtomic(l.cfg.activeFile(), prev); err != nil {
 		log.Printf("restoring the active file: %v", err)
 		return false
@@ -240,6 +250,10 @@ func (l *launcher) supervise(ctx context.Context) {
 			continue
 		}
 		log.Printf("devserver %s exited: %v", c.version, c.err)
+		if !c.crashed {
+			c.crashed = true
+			l.event("server", "crash", c.version, "", c.err)
+		}
 		l.op.Lock()
 		l.mu.Lock()
 		recent := c.tag == l.st.Server && !l.upgraded.IsZero() && time.Since(l.upgraded) < crashWindow
@@ -257,6 +271,7 @@ func (l *launcher) supervise(ctx context.Context) {
 		}
 		next, err := l.start(c.tag)
 		l.setBusy("")
+		l.event("server", "restart", "", c.version, err)
 		if err != nil {
 			l.op.Unlock()
 			log.Printf("restart: %v (retrying in %s)", err, backoff)
@@ -314,7 +329,10 @@ func (l *launcher) rollbackLocked(reason string) error {
 		}
 	}
 	log.Printf("rolling back the server from %s to %s: %s", versionName(from, l.image), versionName(to, l.image), reason)
-	if err := l.switchTo(to); err != nil {
+	err := l.switchTo(to)
+	l.events.add(db.UpdateEvent{Component: "server", Action: "rollback", From: versionName(from, l.image), To: versionName(to, l.image),
+		OK: err == nil, Message: joinMessage(reason, err)})
+	if err != nil {
 		return err
 	}
 	l.mu.Lock()
@@ -324,6 +342,22 @@ func (l *launcher) rollbackLocked(reason string) error {
 	l.mu.Unlock()
 	l.saveState()
 	return nil
+}
+
+// event records an action on component; err marks it failed.
+func (l *launcher) event(component, action, from, to string, err error) {
+	l.events.add(db.UpdateEvent{Component: component, Action: action, From: from, To: to, OK: err == nil, Message: joinMessage("", err)})
+}
+
+func joinMessage(text string, err error) string {
+	switch {
+	case err == nil:
+		return text
+	case text == "":
+		return err.Error()
+	default:
+		return text + ": " + err.Error()
+	}
 }
 
 func versionName(tag, image string) string {

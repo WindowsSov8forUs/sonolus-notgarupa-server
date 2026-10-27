@@ -107,6 +107,9 @@ func (l *launcher) check(ctx context.Context, s scope) error {
 			}
 		} else {
 			log.Printf("update available (content %s): %s; run `launcher apply content`", l.cfg.content, describe(content))
+			for c, tag := range content {
+				l.announce(c, tag)
+			}
 		}
 	}
 	if server != "" {
@@ -120,6 +123,7 @@ func (l *launcher) check(ctx context.Context, s scope) error {
 			}
 		} else {
 			log.Printf("update available (server %s): %s; run `launcher apply server`", l.cfg.server, server)
+			l.announce("server", server)
 		}
 	}
 	err = errors.Join(errs...)
@@ -240,11 +244,20 @@ func (l *launcher) updateContent(ctx context.Context, content map[string]string)
 		env = append(env, componentEnv(c)+"="+tag)
 	}
 	log.Printf("installing %s", describe(content))
+	record := func(action string, err error) {
+		for _, c := range components {
+			if tag, ok := content[c]; ok {
+				l.event(c, action, active[c], tag, err)
+			}
+		}
+	}
 	cmd := exec.CommandContext(ctx, "sh", l.cfg.seedScript())
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("seed: %w", err)
+		err = fmt.Errorf("seed: %w", err)
+		record("install", err)
+		return err
 	}
 	raw, err := os.ReadFile(l.cfg.activeFile())
 	if err != nil {
@@ -262,8 +275,10 @@ func (l *launcher) updateContent(ctx context.Context, content map[string]string)
 		l.mu.Unlock()
 		l.saveState()
 		log.Printf("the server serves %s", describe(content))
+		record("install", nil)
 		return nil
 	}
+	record("refuse", loadErr)
 	l.mu.Lock()
 	for c, tag := range content {
 		l.st.markBad(c, tag)
@@ -307,10 +322,15 @@ func (l *launcher) waitLoaded(ctx context.Context, want string) error {
 func (l *launcher) updateServer(ctx context.Context, tag string) error {
 	l.setBusy("server update: " + tag)
 	defer l.setBusy("")
+	l.mu.Lock()
+	running := l.current.version
+	l.mu.Unlock()
 	if err := l.installServer(ctx, tag); err != nil {
+		l.event("server", "install", running, tag, err)
 		return err
 	}
 	err := l.switchTo(tag)
+	l.event("server", "switch", running, tag, err)
 	l.mu.Lock()
 	if err != nil {
 		l.st.markBad("server", tag)
@@ -428,6 +448,20 @@ func extractFile(archive []byte, name string) ([]byte, error) {
 		if path.Clean(strings.TrimPrefix(h.Name, "./")) == name && h.Typeflag == tar.TypeReg {
 			return io.ReadAll(tr)
 		}
+	}
+}
+
+// announce records an available release the first time it is seen.
+func (l *launcher) announce(component, tag string) {
+	l.mu.Lock()
+	if l.announced == nil {
+		l.announced = map[string]string{}
+	}
+	seen := l.announced[component] == tag
+	l.announced[component] = tag
+	l.mu.Unlock()
+	if !seen {
+		l.event(component, "available", "", tag, nil)
 	}
 }
 

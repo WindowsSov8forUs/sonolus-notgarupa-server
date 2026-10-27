@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
 )
 
 // statusView is what `launcher status` shows.
@@ -26,9 +29,14 @@ type statusView struct {
 		Active map[string]string `json:"active"`
 		Policy policy            `json:"policy"`
 	} `json:"content"`
-	Update updateStatus        `json:"update"`
-	Bad    map[string][]string `json:"bad,omitempty"`
+	Update   updateStatus        `json:"update"`
+	Bad      map[string][]string `json:"bad,omitempty"`
+	Database string              `json:"database"`
+	Events   []db.UpdateEvent    `json:"events"` // the latest, newest first
 }
+
+// statusEvents is how many events `launcher status` shows.
+const statusEvents = 5
 
 // serveControl answers the launcher commands on the unix socket.
 func (l *launcher) serveControl(ctx context.Context) (net.Listener, error) {
@@ -39,7 +47,14 @@ func (l *launcher) serveControl(ctx context.Context) (net.Listener, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(l.view())
+		json.NewEncoder(w).Encode(l.view(r.Context()))
+	})
+	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.URL.Query().Get("n"))
+		if err != nil || n <= 0 {
+			n = 20
+		}
+		json.NewEncoder(w).Encode(l.events.latest(r.Context(), n))
 	})
 	// the operations run on the launcher's context, so they finish even if
 	// the command is interrupted
@@ -72,9 +87,10 @@ func (l *launcher) serveControl(ctx context.Context) (net.Listener, error) {
 	return ln, nil
 }
 
-func (l *launcher) view() statusView {
+func (l *launcher) view(ctx context.Context) statusView {
 	var v statusView
 	active, _, _ := l.activeTags()
+	v.Database, v.Events = l.events.state(), l.events.latest(ctx, statusEvents)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v.Server.Running = l.current.version
@@ -92,9 +108,19 @@ func (l *launcher) view() statusView {
 
 // command runs a launcher command against the running launcher.
 func command(cfg config, args []string) int {
-	path := ""
+	path, history := "", 0
 	switch {
 	case args[0] == "status" && len(args) == 1:
+	case args[0] == "history" && len(args) <= 2:
+		history = 20
+		if len(args) == 2 {
+			n, err := strconv.Atoi(args[1])
+			if err != nil || n <= 0 {
+				fmt.Fprintln(os.Stderr, "usage: launcher history [count]")
+				return 2
+			}
+			history = n
+		}
 	case args[0] == "check" && len(args) == 1:
 		path = "/check"
 	case args[0] == "apply" && len(args) == 2 && (args[1] == "content" || args[1] == "server"):
@@ -102,7 +128,7 @@ func command(cfg config, args []string) int {
 	case args[0] == "rollback" && len(args) == 1:
 		path = "/rollback"
 	default:
-		fmt.Fprintln(os.Stderr, "usage: launcher status | check | apply content|server | rollback")
+		fmt.Fprintln(os.Stderr, "usage: launcher status | history [count] | check | apply content|server | rollback")
 		return 2
 	}
 	client := &http.Client{Transport: &http.Transport{
@@ -112,9 +138,12 @@ func command(cfg config, args []string) int {
 	}}
 	var resp *http.Response
 	var err error
-	if path == "" {
+	switch {
+	case history > 0:
+		resp, err = client.Get("http://launcher/history?n=" + strconv.Itoa(history))
+	case path == "":
 		resp, err = client.Get("http://launcher/status")
-	} else {
+	default:
 		resp, err = client.Post("http://launcher"+path, "text/plain", nil)
 	}
 	if err != nil {
@@ -126,6 +155,15 @@ func command(cfg config, args []string) int {
 	if resp.StatusCode != http.StatusOK {
 		fmt.Fprint(os.Stderr, "launcher: ", string(body))
 		return 1
+	}
+	if history > 0 {
+		var events []db.UpdateEvent
+		if err := json.Unmarshal(body, &events); err != nil {
+			fmt.Fprintln(os.Stderr, "launcher:", err)
+			return 1
+		}
+		printEvents(os.Stdout, events)
+		return 0
 	}
 	if path != "" {
 		fmt.Print(string(body))
@@ -181,5 +219,34 @@ func printStatus(w io.Writer, v statusView) {
 	sort.Strings(bad)
 	if len(bad) > 0 {
 		fmt.Fprintf(w, "failed     %s (not installed automatically; `launcher apply` forces)\n", strings.Join(bad, "; "))
+	}
+	fmt.Fprintf(w, "database   %s\n", v.Database)
+	if len(v.Events) > 0 {
+		fmt.Fprintf(w, "latest     (`launcher history` lists more)\n")
+		printEvents(w, v.Events)
+	}
+}
+
+// printEvents writes one line per event: time, component, action, versions,
+// outcome.
+func printEvents(w io.Writer, events []db.UpdateEvent) {
+	for _, e := range events {
+		versions := e.To
+		if e.From != "" {
+			versions = e.From + " → " + e.To
+		}
+		outcome := "ok"
+		if !e.OK {
+			outcome = "FAILED"
+		}
+		line := fmt.Sprintf("  %s  %-10s %-9s %s  %s", e.At.Local().Format(time.DateTime), e.Component, e.Action, strings.TrimSpace(versions), outcome)
+		if e.Message != "" {
+			message := e.Message
+			if len(message) > 160 {
+				message = message[:157] + "..."
+			}
+			line += ": " + message
+		}
+		fmt.Fprintln(w, line)
 	}
 }

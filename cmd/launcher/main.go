@@ -12,10 +12,13 @@
 // NOTGARUPA_UPDATE_INTERVAL: the engine and the four generators (public,
 // installed with seed.sh; the server reloads them from the active file) and,
 // with NOTGARUPA_GITHUB_TOKEN, the server itself (a private repository).
-// Content that the server refuses to load is rolled back the same way.
+// Content that the server refuses to load is rolled back the same way. What
+// it does is recorded (events.go): the latest in memory, all of it in the
+// PostgreSQL database when one is configured (NOTGARUPA_DATABASE_URL or PG*).
 //
 //	launcher [devserver flags]           run (the container's entrypoint does this)
-//	launcher status                      versions, available updates, last errors
+//	launcher status                      versions, available updates, last errors and events
+//	launcher history [count]             the latest update events
 //	launcher check                       check now; apply what the policies allow
 //	launcher apply content|server        apply the available update regardless of the policy
 //	launcher rollback                    switch the server back to its previous version
@@ -33,7 +36,7 @@ func main() {
 	cfg := loadConfig()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "status", "check", "apply", "rollback":
+		case "status", "history", "check", "apply", "rollback":
 			os.Exit(command(cfg, os.Args[1:]))
 		}
 	}

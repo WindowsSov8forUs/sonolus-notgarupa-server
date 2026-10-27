@@ -26,6 +26,7 @@ type config struct {
 	content  policy
 	server   policy
 	token    string // GitHub token for the private server repository
+	database string // PostgreSQL connection string; "" uses the PG* variables if PGHOST is set
 	owner    string
 	api      string
 	ready    time.Duration     // how long a new devserver may take to become ready
@@ -95,6 +96,7 @@ func loadConfig() config {
 		content:  envPolicy("NOTGARUPA_UPDATE_CONTENT", policyAuto),
 		server:   envPolicy("NOTGARUPA_UPDATE_SERVER", policyNotify),
 		token:    env("NOTGARUPA_GITHUB_TOKEN", ""),
+		database: env("NOTGARUPA_DATABASE_URL", ""),
 		owner:    env("NOTGARUPA_GITHUB_OWNER", "WindowsSov8forUs"),
 		api:      strings.TrimSuffix(env("NOTGARUPA_GITHUB_API", "https://api.github.com"), "/"),
 		ready:    envDuration("NOTGARUPA_SERVER_READY_TIMEOUT", 3*time.Minute),
