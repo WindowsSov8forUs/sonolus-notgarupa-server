@@ -55,21 +55,24 @@ type Level struct {
 	Converter                     string
 	Habahiro                      bool
 	Client                        string
-	CreatedAt                     time.Time
-	UpdatedAt                     time.Time
+	// Uploader is the Bestdori username of the account that uploaded the
+	// level; "" for levels uploaded before accounts.
+	Uploader  string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 const levelColumns = `id, title, artists, author, description, tags, rating, difficulty, full_length, hidden, status,
 	chart, bgm, cover, data, bgm_file, cover_file, preview, preview_file,
 	illust_background, illust_background_file, illust_background_data, illust_background_configuration,
-	converter, habahiro, client, created_at, updated_at`
+	converter, habahiro, client, uploader, created_at, updated_at`
 
 func scanLevel(row pgx.CollectableRow) (Level, error) {
 	var l Level
 	err := row.Scan(&l.ID, &l.Title, &l.Artists, &l.Author, &l.Description, &l.Tags, &l.Rating, &l.Difficulty, &l.FullLength, &l.Hidden, &l.Status,
 		&l.Chart, &l.BGM, &l.Cover, &l.Data, &l.BGMFile, &l.CoverFile, &l.Preview, &l.PreviewFile,
 		&l.IllustBackground, &l.IllustBackgroundFile, &l.IllustBackgroundData, &l.IllustBackgroundConfiguration,
-		&l.Converter, &l.Habahiro, &l.Client, &l.CreatedAt, &l.UpdatedAt)
+		&l.Converter, &l.Habahiro, &l.Client, &l.Uploader, &l.CreatedAt, &l.UpdatedAt)
 	return l, err
 }
 
@@ -85,12 +88,12 @@ func (d *DB) AddLevel(ctx context.Context, l Level) error {
 		_, err := tx.Exec(ctx, `INSERT INTO levels (id, title, artists, author, description, tags, rating, difficulty, full_length, hidden, status,
 			chart, bgm, cover, data, bgm_file, cover_file, preview, preview_file,
 			illust_background, illust_background_file, illust_background_data, illust_background_configuration,
-			converter, habahiro, client)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
+			converter, habahiro, client, uploader)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
 			l.ID, l.Title, l.Artists, l.Author, l.Description, l.Tags, l.Rating, l.Difficulty, l.FullLength, l.Hidden, l.Status,
 			l.Chart, l.BGM, l.Cover, l.Data, l.BGMFile, l.CoverFile, l.Preview, l.PreviewFile,
 			l.IllustBackground, l.IllustBackgroundFile, l.IllustBackgroundData, l.IllustBackgroundConfiguration,
-			l.Converter, l.Habahiro, l.Client)
+			l.Converter, l.Habahiro, l.Client, l.Uploader)
 		if err != nil {
 			return err
 		}
@@ -118,6 +121,8 @@ type LevelQuery struct {
 	Listed bool
 	// Status keeps the levels with this status ("" for any).
 	Status string
+	// Uploader keeps the levels this Bestdori account uploaded ("" for any).
+	Uploader string
 	// Keywords keeps the levels whose title, artists, author or a tag
 	// contain every word (case-insensitive).
 	Keywords string
@@ -139,6 +144,9 @@ func (d *DB) Levels(ctx context.Context, q LevelQuery) ([]Level, int, error) {
 	}
 	if q.Status != "" {
 		where = append(where, "status = "+arg(q.Status))
+	}
+	if q.Uploader != "" {
+		where = append(where, "uploader = "+arg(q.Uploader))
 	}
 	for _, word := range strings.Fields(q.Keywords) {
 		pattern := arg("%" + escapeLike(strings.ToLower(word)) + "%")

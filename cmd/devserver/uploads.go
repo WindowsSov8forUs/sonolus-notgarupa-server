@@ -48,10 +48,14 @@ import (
 // the only chart format accepted), bgm, cover, an optional preview and an
 // optional illustBackground (the level's custom background, shown as the
 // original Light mode illustration background);
-// the answer is {"uid": <level name>}. The upload is signed (uploadMessage);
-// a client may start one upload per -upload-interval, -upload-concurrency
-// uploads run at once, and an upload may take -upload-timeout at
-// -upload-bandwidth, which bounds its size. The chart is converted when it
+// the answer is {"uid": <level name>}. An upload is made with a Bestdori
+// account: GarupaEditor sends its Bestdori session, which the server checks
+// with Bestdori, and its name and version (X-NotGarupa-Client), which must be
+// at least -upload-min-client-version; it signs the request with these and
+// every part (uploadMessage). An account may start one upload per
+// -upload-interval, -upload-concurrency uploads run at once, and an upload
+// may take -upload-timeout at -upload-bandwidth, which bounds its size. A
+// refused upload is answered with {"error": <message>, "code": <code>}. The chart is converted when it
 // arrives, so an invalid chart is refused with the converter's error. Each
 // level's files are in its own directory -uploads/<id>/ (chart.json, the song,
 // the cover, level.json.gz), served at GET /api/levels/<id>/<file>, and the
@@ -70,8 +74,16 @@ const (
 	illustBackgroundDataFile          = "illust-background-data.json.gz"
 	illustBackgroundConfigurationFile = "illust-background-configuration.json.gz"
 	uploadSignatureWindow             = 5 * time.Minute
-	uploadForm                        = "filter"
-	uploadPageSize                    = 20
+	// a checked Bestdori session is trusted this long before Bestdori is asked
+	// again
+	uploadSessionTTL = 5 * time.Minute
+	// a client whose login fails this many times in -upload-interval waits
+	// for the rest of it
+	uploadLoginFailures = 10
+	// uploadClientName is the client X-NotGarupa-Client must name
+	uploadClientName = "GarupaEditor"
+	uploadForm       = "filter"
+	uploadPageSize   = 20
 )
 
 type uploadConfig struct {
@@ -83,6 +95,17 @@ type uploadConfig struct {
 	concurrency int
 	clientIP    string // request header with the client address (behind a proxy), "" for the connection's
 	moderation  string // auto or manual
+	// minClient is the oldest GarupaEditor version that may upload ("" for
+	// any version that signs uploads)
+	minClient string
+	// accounts tells the account of a Bestdori session
+	accounts accountChecker
+}
+
+// accountChecker tells the account of a Bestdori session (bestdori.Client;
+// a fake in tests).
+type accountChecker interface {
+	Me(ctx context.Context, session string) (bestdori.Account, error)
 }
 
 // maxBytes is the largest request: what -upload-bandwidth carries in
@@ -95,9 +118,21 @@ type uploads struct {
 	db     atomic.Pointer[db.DB]
 	slots  chan struct{}
 
-	mu      sync.Mutex
-	clients map[string]time.Time // client → when its last upload started
-	nonces  map[string]time.Time // nonce → when it expires
+	mu       sync.Mutex
+	started  map[string]time.Time      // account → when its last upload started
+	nonces   map[string]time.Time      // nonce → when it expires
+	sessions map[string]checkedSession // SHA-256 of a session → its account
+	failures map[string]loginFailures  // client address → its failed logins
+}
+
+type checkedSession struct {
+	account bestdori.Account
+	expires time.Time
+}
+
+type loginFailures struct {
+	count int
+	since time.Time
 }
 
 func newUploads(engine string, cfg uploadConfig) (*uploads, error) {
@@ -111,6 +146,11 @@ func newUploads(engine string, cfg uploadConfig) (*uploads, error) {
 		return nil, errors.New("-upload-concurrency must be at least 1")
 	case cfg.moderation != "auto" && cfg.moderation != "manual":
 		return nil, fmt.Errorf("-upload-moderation %q is not auto or manual", cfg.moderation)
+	case cfg.accounts == nil:
+		return nil, errors.New("no Bestdori account checker")
+	}
+	if _, ok := parseClientVersion(cfg.minClient); cfg.minClient != "" && !ok {
+		return nil, fmt.Errorf("-upload-min-client-version %q is not a version (0.4.0-alpha.9)", cfg.minClient)
 	}
 	// files of uploads that were interrupted; a recent one may belong to the
 	// other devserver while the launcher switches versions
@@ -121,7 +161,8 @@ func newUploads(engine string, cfg uploadConfig) (*uploads, error) {
 		}
 	}
 	return &uploads{engine: engine, cfg: cfg, slots: make(chan struct{}, cfg.concurrency),
-		clients: map[string]time.Time{}, nonces: map[string]time.Time{}}, nil
+		started: map[string]time.Time{}, nonces: map[string]time.Time{},
+		sessions: map[string]checkedSession{}, failures: map[string]loginFailures{}}, nil
 }
 
 // connect opens the database in the background (retrying), then converts
@@ -223,14 +264,39 @@ func (u *uploads) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/levels/{id}/{file}", u.serveFile)
 }
 
-// uploadError answers an upload with a status and a JSON message.
-func uploadError(w http.ResponseWriter, status int, format string, args ...any) {
+// The codes of a refused upload: GarupaEditor shows its own text for a code
+// it knows, and the message for others.
+const (
+	codeLoginRequired       = "login_required"       // 401: no Bestdori session
+	codeLoginExpired        = "login_expired"        // 401: Bestdori does not accept the session
+	codeBestdoriUnavailable = "bestdori_unavailable" // 503: Bestdori could not tell the account
+	codeClientOutdated      = "client_outdated"      // 426: no X-NotGarupa-Client, or an older version
+	codeInvalidSignature    = "invalid_signature"    // 401
+	codeAccountBanned       = "account_banned"       // 403
+	codeRateLimited         = "rate_limited"         // 429, with Retry-After
+	codeInvalidUpload       = "invalid_upload"       // 400: the content
+	codeUploadTooLarge      = "upload_too_large"     // 413
+	codeUploadTimeout       = "upload_timeout"       // 408
+	codeUploadsUnavailable  = "uploads_unavailable"  // 503: no upload key or no database
+	codeServerError         = "server_error"         // 500
+)
+
+// uploadError answers an upload with a status, a code and a message.
+func uploadError(w http.ResponseWriter, status int, code, format string, args ...any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf(format, args...)})
+	json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf(format, args...), "code": code})
 }
 
-// clientOf is the address the interval applies to.
+// retryLater answers a rate-limited upload with Retry-After; the message
+// takes the seconds.
+func retryLater(w http.ResponseWriter, wait time.Duration, format string) {
+	seconds := max(int(wait.Seconds()+0.999), 1)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	uploadError(w, http.StatusTooManyRequests, codeRateLimited, format, seconds)
+}
+
+// clientOf is the client's address (logged, and the limit on failed logins).
 func (u *uploads) clientOf(r *http.Request) string {
 	if u.cfg.clientIP != "" {
 		if v := strings.TrimSpace(strings.Split(r.Header.Get(u.cfg.clientIP), ",")[0]); v != "" {
@@ -244,20 +310,98 @@ func (u *uploads) clientOf(r *http.Request) string {
 	return host
 }
 
-// admit starts an upload for a client, or returns how long it must wait.
-func (u *uploads) admit(client string, now time.Time) time.Duration {
+// admit starts an upload for an account, or returns how long it must wait.
+func (u *uploads) admit(account string, now time.Time) time.Duration {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for c, at := range u.clients {
+	for a, at := range u.started {
 		if now.Sub(at) >= u.cfg.interval {
-			delete(u.clients, c)
+			delete(u.started, a)
 		}
 	}
-	if at, ok := u.clients[client]; ok {
+	if at, ok := u.started[account]; ok {
 		return u.cfg.interval - now.Sub(at)
 	}
-	u.clients[client] = now
+	u.started[account] = now
 	return 0
+}
+
+// loginBlocked returns how long a client whose logins keep failing must
+// wait; failedLogin counts a failure.
+func (u *uploads) loginBlocked(client string, now time.Time) time.Duration {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	f, ok := u.failures[client]
+	if !ok || now.Sub(f.since) >= u.cfg.interval {
+		delete(u.failures, client)
+		return 0
+	}
+	if f.count < uploadLoginFailures {
+		return 0
+	}
+	return u.cfg.interval - now.Sub(f.since)
+}
+
+func (u *uploads) failedLogin(client string, now time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for c, f := range u.failures {
+		if now.Sub(f.since) >= u.cfg.interval {
+			delete(u.failures, c)
+		}
+	}
+	f, ok := u.failures[client]
+	if !ok {
+		f.since = now
+	}
+	f.count++
+	u.failures[client] = f
+}
+
+// account returns the Bestdori account of a session, asking Bestdori unless
+// it was checked within uploadSessionTTL. The session itself is not kept.
+func (u *uploads) account(ctx context.Context, session string, now time.Time) (bestdori.Account, error) {
+	sum := sha256.Sum256([]byte(session))
+	key := hex.EncodeToString(sum[:])
+	u.mu.Lock()
+	for k, c := range u.sessions {
+		if now.After(c.expires) {
+			delete(u.sessions, k)
+		}
+	}
+	checked, ok := u.sessions[key]
+	u.mu.Unlock()
+	if ok {
+		return checked.account, nil
+	}
+	account, err := u.cfg.accounts.Me(ctx, session)
+	if err != nil {
+		return account, err
+	}
+	u.mu.Lock()
+	u.sessions[key] = checkedSession{account: account, expires: now.Add(uploadSessionTTL)}
+	u.mu.Unlock()
+	return account, nil
+}
+
+// clientVersionOf checks X-NotGarupa-Client ("GarupaEditor/<version>"):
+// its version, and that it is at least -upload-min-client-version. The
+// error is the message to answer with.
+func (u *uploads) clientVersionOf(r *http.Request) error {
+	update := "请更新到最新版本"
+	if u.cfg.minClient != "" {
+		update = "请更新到 " + u.cfg.minClient + " 或更高版本"
+	}
+	outdated := errors.New("GarupaEditor 版本过低，" + update + "。")
+	name, version, ok := strings.Cut(r.Header.Get("X-NotGarupa-Client"), "/")
+	got, valid := parseClientVersion(version)
+	if !ok || name != uploadClientName || !valid {
+		return outdated
+	}
+	if min, ok := parseClientVersion(u.cfg.minClient); ok && got.compare(min) < 0 {
+		return outdated
+	}
+	return nil
 }
 
 // useNonce accepts each nonce once while its signature can be valid.
@@ -286,12 +430,14 @@ var (
 )
 
 // uploadMessage is what an upload's signature signs: a version line, the
-// timestamp, the nonce, then the SHA-256 (hex) of each field and file in
+// timestamp, the nonce, the client (X-NotGarupa-Client), the SHA-256 (hex)
+// of the Bestdori session, then the SHA-256 of each field and file in
 // signing order (a missing part is empty), one per line. The signature is
 // the HMAC-SHA256 (hex) of the message with an upload key.
-func uploadMessage(timestamp, nonce string, fields map[string]string, files map[string][]byte) []byte {
+func uploadMessage(timestamp, nonce, client, session string, fields map[string]string, files map[string][]byte) []byte {
 	var b bytes.Buffer
-	b.WriteString("NotGarupa-Upload-1\n" + timestamp + "\n" + nonce)
+	sessionSum := sha256.Sum256([]byte(session))
+	b.WriteString("NotGarupa-Upload-2\n" + timestamp + "\n" + nonce + "\n" + client + "\n" + hex.EncodeToString(sessionSum[:]))
 	for _, name := range uploadFields {
 		sum := sha256.Sum256([]byte(fields[name]))
 		b.WriteString("\n" + hex.EncodeToString(sum[:]))
@@ -307,31 +453,32 @@ func uploadMessage(timestamp, nonce string, fields map[string]string, files map[
 func (u *uploads) verify(r *http.Request, fields map[string]string, files map[string][]byte, now time.Time) error {
 	timestamp, nonce := r.Header.Get("X-NotGarupa-Timestamp"), r.Header.Get("X-NotGarupa-Nonce")
 	signature, err := hex.DecodeString(r.Header.Get("X-NotGarupa-Signature"))
+	invalidSignature := errors.New("上传请求校验失败。")
 	if timestamp == "" || nonce == "" || err != nil || len(signature) != sha256.Size {
-		return errors.New("the upload is not signed by GarupaEditor")
+		return invalidSignature
 	}
 	seconds, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
-		return errors.New("invalid X-NotGarupa-Timestamp")
+		return invalidSignature
 	}
 	if skew := now.Sub(time.Unix(seconds, 0)); skew > uploadSignatureWindow || skew < -uploadSignatureWindow {
-		return errors.New("the upload's timestamp is more than 5 minutes off; check the clock")
+		return errors.New("上传请求校验失败：本机时间与服务器相差超过 5 分钟，请校准系统时间。")
 	}
 	if !nonceFormat.MatchString(nonce) {
-		return errors.New("invalid X-NotGarupa-Nonce")
+		return invalidSignature
 	}
-	message := uploadMessage(timestamp, nonce, fields, files)
+	message := uploadMessage(timestamp, nonce, r.Header.Get("X-NotGarupa-Client"), r.Header.Get("X-NotGarupa-Bestdori-Session"), fields, files)
 	for _, key := range u.cfg.keys {
 		mac := hmac.New(sha256.New, key)
 		mac.Write(message)
 		if hmac.Equal(mac.Sum(nil), signature) {
 			if !u.useNonce(nonce, now) {
-				return errors.New("the upload was already received")
+				return errors.New("上传请求校验失败：重复的请求。")
 			}
 			return nil
 		}
 	}
-	return errors.New("the upload is not signed by GarupaEditor")
+	return invalidSignature
 }
 
 // readUpload reads the multipart form: the first value of each field and the
@@ -373,29 +520,73 @@ func isUploadFile(name string) bool {
 	return false
 }
 
+// clientVersionAndAccount checks what an upload's headers tell: the client
+// and its version, then the Bestdori account of its session. It answers a
+// refused upload itself (ok false).
+func (u *uploads) clientVersionAndAccount(w http.ResponseWriter, r *http.Request) (account bestdori.Account, client string, ok bool) {
+	now, client := time.Now(), u.clientOf(r)
+	if err := u.clientVersionOf(r); err != nil {
+		uploadError(w, http.StatusUpgradeRequired, codeClientOutdated, "%v", err)
+		return account, client, false
+	}
+	session := strings.TrimSpace(r.Header.Get("X-NotGarupa-Bestdori-Session"))
+	if session == "" {
+		uploadError(w, http.StatusUnauthorized, codeLoginRequired, "上传需要登录 Bestdori 账号。")
+		return account, client, false
+	}
+	if wait := u.loginBlocked(client, now); wait > 0 {
+		retryLater(w, wait, "登录验证失败次数过多，请 %d 秒后再试。")
+		return account, client, false
+	}
+	account, err := u.account(r.Context(), session, now)
+	switch {
+	case errors.Is(err, bestdori.ErrLoginExpired):
+		u.failedLogin(client, now)
+		uploadError(w, http.StatusUnauthorized, codeLoginExpired, "Bestdori 登录已失效，请重新登录。")
+		return account, client, false
+	case err != nil:
+		log.Printf("uploads: Bestdori account: %v", err)
+		w.Header().Set("Retry-After", "60")
+		uploadError(w, http.StatusServiceUnavailable, codeBestdoriUnavailable, "暂时无法连接 Bestdori，请稍后再试。")
+		return account, client, false
+	}
+	return account, client, true
+}
+
 func (u *uploads) upload(w http.ResponseWriter, r *http.Request) {
 	d := u.db.Load()
 	if len(u.cfg.keys) == 0 || d == nil {
-		uploadError(w, http.StatusServiceUnavailable, "uploads are not available")
+		uploadError(w, http.StatusServiceUnavailable, codeUploadsUnavailable, "服务器暂不接受上传。")
+		return
+	}
+	// what the headers tell is checked before the body is read
+	account, client, ok := u.clientVersionAndAccount(w, r)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	switch ban, err := d.Banned(r.Context(), account.Username); {
+	case err == nil:
+		uploadError(w, http.StatusForbidden, codeAccountBanned, "该账号已被禁止上传：%s", ban.Reason)
+		return
+	case !errors.Is(err, db.ErrNotFound):
+		log.Printf("uploads: %v", err)
+		uploadError(w, http.StatusServiceUnavailable, codeUploadsUnavailable, "服务器暂不接受上传。")
 		return
 	}
 	select {
 	case u.slots <- struct{}{}:
 		defer func() { <-u.slots }()
 	default:
-		w.Header().Set("Retry-After", "30")
-		uploadError(w, http.StatusTooManyRequests, "another upload is in progress; try again shortly")
+		retryLater(w, 30*time.Second, "服务器正忙，请 %d 秒后再试。")
 		return
 	}
-	now := time.Now()
-	if wait := u.admit(u.clientOf(r), now); wait > 0 {
-		seconds := int(wait.Seconds() + 0.999)
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		uploadError(w, http.StatusTooManyRequests, "one upload per %s; try again in %d s", u.cfg.interval, seconds)
+	if wait := u.admit(account.Username, now); wait > 0 {
+		retryLater(w, wait, "上传过于频繁，请 %d 秒后再试。")
 		return
 	}
 	if r.ContentLength > u.cfg.maxBytes() {
-		uploadError(w, http.StatusRequestEntityTooLarge, "the upload is %d bytes; at most %d bytes (%s at %d bytes/s)",
+		uploadError(w, http.StatusRequestEntityTooLarge, codeUploadTooLarge, "the upload is %d bytes; at most %d bytes (%s at %d bytes/s)",
 			r.ContentLength, u.cfg.maxBytes(), u.cfg.timeout, u.cfg.bandwidth)
 		return
 	}
@@ -405,32 +596,32 @@ func (u *uploads) upload(w http.ResponseWriter, r *http.Request) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		uploadError(w, http.StatusRequestEntityTooLarge, "the upload is larger than %d bytes (%s at %d bytes/s)",
+		uploadError(w, http.StatusRequestEntityTooLarge, codeUploadTooLarge, "the upload is larger than %d bytes (%s at %d bytes/s)",
 			u.cfg.maxBytes(), u.cfg.timeout, u.cfg.bandwidth)
 		return
 	case errors.Is(err, os.ErrDeadlineExceeded):
-		uploadError(w, http.StatusRequestTimeout, "the upload took longer than %s", u.cfg.timeout)
+		uploadError(w, http.StatusRequestTimeout, codeUploadTimeout, "the upload took longer than %s", u.cfg.timeout)
 		return
 	case err != nil:
-		uploadError(w, http.StatusBadRequest, "reading the upload: %v", err)
+		uploadError(w, http.StatusBadRequest, codeInvalidUpload, "reading the upload: %v", err)
 		return
 	}
 	if err := u.verify(r, fields, files, time.Now()); err != nil {
-		uploadError(w, http.StatusUnauthorized, "%v", err)
+		uploadError(w, http.StatusUnauthorized, codeInvalidSignature, "%v", err)
 		return
 	}
-	level, err := u.accept(r.Context(), d, fields, files, r.UserAgent())
+	level, err := u.accept(r.Context(), d, fields, files, r.Header.Get("X-NotGarupa-Client"), account.Username)
 	if err != nil {
 		var invalid invalidUpload
 		if errors.As(err, &invalid) {
-			uploadError(w, http.StatusBadRequest, "%v", err)
+			uploadError(w, http.StatusBadRequest, codeInvalidUpload, "%v", err)
 		} else {
 			log.Printf("uploads: %v", err)
-			uploadError(w, http.StatusInternalServerError, "storing the upload failed")
+			uploadError(w, http.StatusInternalServerError, codeServerError, "storing the upload failed")
 		}
 		return
 	}
-	log.Printf("uploads: %s %q (%s) from %s", level.ID, level.Title, level.Status, u.clientOf(r))
+	log.Printf("uploads: %s %q (%s) by %s from %s", level.ID, level.Title, level.Status, account.Username, client)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"uid": level.ID, "status": level.Status})
 }
@@ -444,12 +635,12 @@ type invalidUpload struct{ error }
 func invalid(format string, args ...any) error { return invalidUpload{fmt.Errorf(format, args...)} }
 
 // accept checks, converts and stores an upload.
-func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string, files map[string][]byte, client string) (db.Level, error) {
+func (u *uploads) accept(ctx context.Context, d *db.DB, fields map[string]string, files map[string][]byte, client, uploader string) (db.Level, error) {
 	l := db.Level{
 		Title: strings.TrimSpace(fields["title"]), Artists: strings.TrimSpace(fields["artists"]),
 		Author: strings.TrimSpace(fields["author"]), Description: strings.TrimSpace(fields["description"]),
 		Hidden: fields["hidden"] == "true", FullLength: fields["fullLength"] == "true",
-		Converter: uploadConverterVersion, Client: client,
+		Converter: uploadConverterVersion, Client: client, Uploader: uploader,
 		Status: db.StatusPublished, Tags: []string{},
 	}
 	if u.cfg.moderation == "manual" {

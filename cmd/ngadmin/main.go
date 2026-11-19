@@ -2,13 +2,18 @@
 // connects to the database of NOTGARUPA_DATABASE_URL, or of the PG*
 // variables (in the container: `docker compose exec server /app/ngadmin …`).
 //
-//	ngadmin levels [-status s] [-n count] [keywords]   list the levels, newest first
+//	ngadmin levels [-status s] [-uploader u] [-n count] [keywords]   list the levels, newest first
 //	ngadmin level <id>                                 one level and its status changes
 //	ngadmin set <id> <status> [reason]                 change a level's status
+//	ngadmin ban <username> <reason>                    bar a Bestdori account from uploading
+//	ngadmin unban <username>                           lift a ban
+//	ngadmin bans                                       the banned accounts
 //
 // The statuses are published (listed unless hidden, and playable), pending
 // (waiting for a review), rejected and removed; only published levels are
-// served. A status change takes effect at once.
+// served. A status change takes effect at once. Uploads are made with Bestdori
+// accounts (the uploader is the Bestdori username); a banned account's
+// uploads are refused from the next one on, its levels stay as they are.
 package main
 
 import (
@@ -32,7 +37,7 @@ func main() {
 }
 
 func usage() error {
-	return errors.New("usage: ngadmin levels [-status s] [-n count] [keywords] | level <id> | set <id> <status> [reason]")
+	return errors.New("usage: ngadmin levels [-status s] [-uploader u] [-n count] [keywords] | level <id> | set <id> <status> [reason] | ban <username> <reason> | unban <username> | bans")
 }
 
 func run(args []string) error {
@@ -52,6 +57,7 @@ func run(args []string) error {
 	case "levels":
 		fs := flag.NewFlagSet("levels", flag.ContinueOnError)
 		status := fs.String("status", "", "only levels with this status ("+strings.Join(db.Statuses, ", ")+")")
+		uploader := fs.String("uploader", "", "only levels this Bestdori account uploaded")
 		n := fs.Int("n", 50, "at most this many levels")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -61,14 +67,14 @@ func run(args []string) error {
 			return err
 		}
 		defer d.Close()
-		levels, total, err := d.Levels(ctx, db.LevelQuery{Status: *status, Keywords: strings.Join(fs.Args(), " "), Limit: *n})
+		levels, total, err := d.Levels(ctx, db.LevelQuery{Status: *status, Uploader: *uploader, Keywords: strings.Join(fs.Args(), " "), Limit: *n})
 		if err != nil {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tSTATUS\tHIDDEN\tUPLOADED\tRATING\tTITLE\tAUTHOR")
+		fmt.Fprintln(w, "ID\tSTATUS\tHIDDEN\tUPLOADED\tUPLOADER\tRATING\tTITLE\tAUTHOR")
 		for _, l := range levels {
-			fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%d\t%s\t%s\n", l.ID, l.Status, l.Hidden, l.CreatedAt.Local().Format(time.DateTime), l.Rating, l.Title, l.Author)
+			fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%s\t%d\t%s\t%s\n", l.ID, l.Status, l.Hidden, l.CreatedAt.Local().Format(time.DateTime), orNone(l.Uploader), l.Rating, l.Title, l.Author)
 		}
 		w.Flush()
 		fmt.Printf("%d of %d level(s)\n", len(levels), total)
@@ -88,6 +94,7 @@ func run(args []string) error {
 		}
 		fmt.Printf("id          %s\nstatus      %s (hidden %v)\ntitle       %s\nartists     %s\nauthor      %s\nrating      %d\ntags        %s\n",
 			l.ID, l.Status, l.Hidden, l.Title, l.Artists, l.Author, l.Rating, strings.Join(l.Tags, ", "))
+		fmt.Printf("uploader    %s\n", orNone(l.Uploader))
 		fmt.Printf("description %s\nuploaded    %s by %s\nfiles       uploads/%s/: chart.json, %s, %s, level.json.gz (converter %s, HABAHIRO %v)\n",
 			l.Description, l.CreatedAt.Local().Format(time.DateTime), l.Client, l.ID, l.BGMFile, l.CoverFile, l.Converter, l.Habahiro)
 		records, err := d.LevelModeration(ctx, l.ID)
@@ -117,6 +124,60 @@ func run(args []string) error {
 		}
 		fmt.Printf("%s is now %s\n", args[1], args[2])
 		return nil
+	case "ban":
+		if len(args) < 3 {
+			return usage()
+		}
+		d, err := open()
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		if err := d.Ban(ctx, args[1], strings.Join(args[2:], " ")); err != nil {
+			return err
+		}
+		fmt.Printf("%s may not upload\n", args[1])
+		return nil
+	case "unban":
+		if len(args) != 2 {
+			return usage()
+		}
+		d, err := open()
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		if err := d.Unban(ctx, args[1]); err != nil {
+			return fmt.Errorf("%s: %w", args[1], err)
+		}
+		fmt.Printf("%s may upload again\n", args[1])
+		return nil
+	case "bans":
+		d, err := open()
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		bans, err := d.BannedUploaders(ctx)
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "USERNAME\tBANNED\tREASON")
+		for _, b := range bans {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", b.Username, b.BannedAt.Local().Format(time.DateTime), b.Reason)
+		}
+		w.Flush()
+		fmt.Printf("%d banned account(s)\n", len(bans))
+		return nil
 	}
 	return usage()
+}
+
+// orNone shows an empty uploader (levels from before accounts).
+func orNone(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }

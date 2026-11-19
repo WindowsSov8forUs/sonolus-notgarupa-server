@@ -40,10 +40,21 @@ launcher 为保持服务器最新所做的事，`launcher status`（最近 5 条
 | `preview`、`preview_file` | 预览片段的 SHA-1 与文件名；没有上传时为空，预览为整首歌曲 |
 | `illust_background`、`illust_background_file`、`illust_background_data`、`illust_background_configuration` | 自定义背景图片的 SHA-1 与文件名，及其背景数据、配置的 SHA-1；没有上传时为空 |
 | `converter`、`habahiro` | 关卡数据的转换器版本（旧版本在启动时重新转换）；是否为 `#HABAHIRO` 谱面 |
-| `client`、`created_at`、`updated_at` | 上传的客户端（User-Agent）与时间 |
+| `client`、`created_at`、`updated_at` | 上传的客户端（`X-NotGarupa-Client`，如 `GarupaEditor/0.4.0-alpha.9`；0003 之前为 User-Agent）与时间 |
+| `uploader` | 上传者的 Bestdori 用户名（0003 起；之前上传的关卡为空），只在管理中使用 |
 
 `level_moderation` 记录每次状态变化：上传本身（`actor` 为 `upload`）与之后的审核或下架（`ngadmin`），附原因。
 
+### `banned_uploaders`（0003）
+
+被禁止上传的 Bestdori 账号（`ngadmin ban` / `unban` / `bans`）：
+
+| 列 | 内容 |
+|---|---|
+| `username` | Bestdori 用户名 |
+| `reason` | 原因，在拒绝上传时告诉上传者 |
+| `banned_at` | 时间 |
+
 ## 以后
 
-有账号后增加 `users`（Sonolus 认证），关卡加上所有者；以及成绩、点赞、举报（`level_results`、`likes`、`reports`）。谱面转换在上传时同步完成，目前不需要任务队列；需要异步处理（音频转码、截取预览）时再增加 `jobs`（`SELECT … FOR UPDATE SKIP LOCKED`）。
+上传已按 Bestdori 账号区分（`uploader`）；以后需要让上传者管理自己的关卡、或为 Sonolus 玩家提供账号时，再增加 `users`；以及成绩、点赞、举报（`level_results`、`likes`、`reports`）。谱面转换在上传时同步完成，目前不需要任务队列；需要异步处理（音频转码、截取预览）时再增加 `jobs`（`SELECT … FOR UPDATE SKIP LOCKED`）。

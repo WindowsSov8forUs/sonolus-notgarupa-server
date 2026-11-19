@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	"github.com/gin-gonic/gin"
 )
 
@@ -65,10 +66,11 @@ func main() {
 	uploadKeys := flag.String("upload-keys", "", "comma-separated keys that GarupaEditor signs uploads with; empty disables uploads")
 	uploadBandwidth := flag.Int64("upload-bandwidth", 1<<20, "bytes per second one upload may use; with -upload-timeout it bounds the upload size")
 	uploadTimeout := flag.Duration("upload-timeout", time.Minute, "how long one upload may take")
-	uploadInterval := flag.Duration("upload-interval", time.Minute, "a client may start one upload per interval")
+	uploadInterval := flag.Duration("upload-interval", time.Minute, "a Bestdori account may start one upload per interval")
 	uploadConcurrency := flag.Int("upload-concurrency", 1, "uploads received at once")
 	uploadClientIP := flag.String("upload-client-ip", "", "request header with the client address behind a proxy (e.g. CF-Connecting-IP); empty uses the connection's")
 	uploadModeration := flag.String("upload-moderation", "auto", "auto publishes uploads; manual keeps them pending until reviewed (cmd/ngadmin)")
+	uploadMinClient := flag.String("upload-min-client-version", "", "the oldest GarupaEditor version that may upload (e.g. 0.4.0-alpha.9); empty accepts any version that signs uploads")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Var(&packs, "pack", "sonolus pack directory to load (repeatable; "+envName("pack")+" is a comma-separated list)")
 	flag.Parse()
@@ -94,7 +96,8 @@ func main() {
 	}
 	uploaded, err := newUploads(names.Name, uploadConfig{dir: *uploadDir, keys: keys, bandwidth: *uploadBandwidth,
 		timeout: *uploadTimeout, interval: *uploadInterval, concurrency: *uploadConcurrency,
-		clientIP: *uploadClientIP, moderation: *uploadModeration})
+		clientIP: *uploadClientIP, moderation: *uploadModeration,
+		minClient: *uploadMinClient, accounts: bestdori.NewClient(*officialCache)})
 	if err != nil {
 		log.Fatalf("uploads: %v", err)
 	}

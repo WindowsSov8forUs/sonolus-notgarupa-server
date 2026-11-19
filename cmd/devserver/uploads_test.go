@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/levelconv"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
@@ -29,9 +31,46 @@ import (
 
 const testUploadKey = "test-upload-key"
 
+// The Bestdori sessions the fake account checker knows.
+const (
+	testSession     = "token=signed-in"
+	testClient      = "GarupaEditor/0.4.0-alpha.9"
+	expiredSession  = "token=expired"
+	downSession     = "token=bestdori-down"
+	testUsername    = "charter"
+	testOtherClient = "Other/1.0.0"
+)
+
+// fakeAccounts answers like Bestdori's /api/user/me for the test sessions,
+// counting the requests.
+type fakeAccounts struct{ asked map[string]int }
+
+func (f *fakeAccounts) Me(ctx context.Context, session string) (bestdori.Account, error) {
+	if f.asked == nil {
+		f.asked = map[string]int{}
+	}
+	f.asked[session]++
+	switch session {
+	case expiredSession:
+		return bestdori.Account{}, fmt.Errorf("%w (LOGIN_REQUIRED)", bestdori.ErrLoginExpired)
+	case downSession:
+		return bestdori.Account{}, fmt.Errorf("%w: HTTP 502", bestdori.ErrUnavailable)
+	}
+	if name, ok := strings.CutPrefix(session, "token=user-"); ok {
+		return bestdori.Account{Username: name}, nil
+	}
+	return bestdori.Account{Username: testUsername, Nickname: "Charter"}, nil
+}
+
 // uploadRequest is a GarupaEditor upload: the multipart form and, with a
 // key, the signature headers (as GarupaEditor signs them).
 func uploadRequest(t *testing.T, key string, fields map[string]string, files map[string][]byte, at time.Time, nonce string) *http.Request {
+	return uploadRequestAs(t, key, testClient, testSession, fields, files, at, nonce)
+}
+
+// uploadRequestAs is an upload from a client ("" sends no X-NotGarupa-Client)
+// with a Bestdori session ("" sends none).
+func uploadRequestAs(t *testing.T, key, client, session string, fields map[string]string, files map[string][]byte, at time.Time, nonce string) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -50,10 +89,16 @@ func uploadRequest(t *testing.T, key string, fields map[string]string, files map
 	r := httptest.NewRequest(http.MethodPost, "/api/levels", &body)
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	r.Header.Set("User-Agent", "GarupaEditor/test")
+	if client != "" {
+		r.Header.Set("X-NotGarupa-Client", client)
+	}
+	if session != "" {
+		r.Header.Set("X-NotGarupa-Bestdori-Session", session)
+	}
 	if key != "" {
 		timestamp := strconv.FormatInt(at.Unix(), 10)
 		mac := hmac.New(sha256.New, []byte(key))
-		mac.Write(uploadMessage(timestamp, nonce, fields, files))
+		mac.Write(uploadMessage(timestamp, nonce, client, session, fields, files))
 		r.Header.Set("X-NotGarupa-Timestamp", timestamp)
 		r.Header.Set("X-NotGarupa-Nonce", nonce)
 		r.Header.Set("X-NotGarupa-Signature", hex.EncodeToString(mac.Sum(nil)))
@@ -90,6 +135,9 @@ func testUploads(t *testing.T, cfg uploadConfig) *uploads {
 	cfg.concurrency = max(cfg.concurrency, 1)
 	if cfg.moderation == "" {
 		cfg.moderation = "auto"
+	}
+	if cfg.accounts == nil {
+		cfg.accounts = &fakeAccounts{}
 	}
 	u, err := newUploads("ex-garupa", cfg)
 	if err != nil {
@@ -129,6 +177,88 @@ func TestUploadSignature(t *testing.T) {
 	fl["chart"] = append(fl["chart"], ' ')
 	if err := u.verify(r, f, fl, now); err == nil {
 		t.Error("a changed chart must fail")
+	}
+	// the client and the session are signed too
+	r = uploadRequest(t, testUploadKey, fields, files, now, "nonce-0000000000005")
+	r.Header.Set("X-NotGarupa-Client", "GarupaEditor/9.9.9")
+	if f, fl := read(r); u.verify(r, f, fl, now) == nil {
+		t.Error("a changed client must fail")
+	}
+	r = uploadRequest(t, testUploadKey, fields, files, now, "nonce-0000000000006")
+	r.Header.Set("X-NotGarupa-Bestdori-Session", "token=user-someone-else")
+	if f, fl := read(r); u.verify(r, f, fl, now) == nil {
+		t.Error("a changed session must fail")
+	}
+}
+
+func TestClientVersion(t *testing.T) {
+	order := []string{"0.3.2", "0.4.0-alpha", "0.4.0-alpha.1", "0.4.0-alpha.2", "0.4.0-alpha.10", "0.4.0-alpha.beta",
+		"0.4.0-beta.1", "0.4.0-rc.1", "0.4.0", "0.4.1", "0.10.0", "1.0.0"}
+	for i, a := range order {
+		va, ok := parseClientVersion(a)
+		if !ok {
+			t.Fatalf("%s does not parse", a)
+		}
+		for j, b := range order {
+			vb, _ := parseClientVersion(b)
+			if got, want := va.compare(vb), sign(i-j); got != want {
+				t.Errorf("%s vs %s: %d, want %d", a, b, got, want)
+			}
+		}
+	}
+	if v, _ := parseClientVersion("0.4.0+build.5"); v.compare(clientVersion{core: [3]int{0, 4, 0}}) != 0 {
+		t.Error("build metadata must not order")
+	}
+	for _, bad := range []string{"", "0.4", "v0.4.0", "0.4.0-", "0.4.0-a..b", "01.4.0", "0.4.x"} {
+		if _, ok := parseClientVersion(bad); ok {
+			t.Errorf("%q parses", bad)
+		}
+	}
+}
+
+// TestUploadChecksBeforeTheBody checks what the headers decide, before the
+// body is read (no database is needed: the account check comes first).
+func TestUploadChecksBeforeTheBody(t *testing.T) {
+	u := testUploads(t, uploadConfig{minClient: "0.4.0-alpha.9", interval: time.Minute})
+	fields, files := testUpload(t)
+	accounts := u.cfg.accounts.(*fakeAccounts)
+	do := func(client, session string) (int, string, string) {
+		w := httptest.NewRecorder()
+		r := uploadRequestAs(t, testUploadKey, client, session, fields, files, time.Now(), "nonce-check-0000001")
+		u.clientVersionAndAccount(w, r)
+		var answer struct{ Error, Code string }
+		json.Unmarshal(w.Body.Bytes(), &answer)
+		return w.Code, answer.Code, answer.Error
+	}
+	for _, c := range []struct {
+		client, session string
+		status          int
+		code, text      string
+	}{
+		{"", testSession, http.StatusUpgradeRequired, codeClientOutdated, "0.4.0-alpha.9"},
+		{"GarupaEditor/0.4.0-alpha.8", testSession, http.StatusUpgradeRequired, codeClientOutdated, "请更新到 0.4.0-alpha.9 或更高版本"},
+		{testOtherClient, testSession, http.StatusUpgradeRequired, codeClientOutdated, ""},
+		{testClient, "", http.StatusUnauthorized, codeLoginRequired, "Bestdori"},
+		{testClient, expiredSession, http.StatusUnauthorized, codeLoginExpired, "重新登录"},
+		{testClient, downSession, http.StatusServiceUnavailable, codeBestdoriUnavailable, "Bestdori"},
+		{"GarupaEditor/0.4.0", testSession, http.StatusOK, "", ""},
+	} {
+		status, code, text := do(c.client, c.session)
+		if status != c.status || code != c.code || !strings.Contains(text, c.text) {
+			t.Errorf("%q %q: %d %s %q", c.client, c.session, status, code, text)
+		}
+	}
+	// a checked session is not asked again for a while
+	do(testClient, testSession)
+	if n := accounts.asked[testSession]; n != 1 {
+		t.Errorf("Bestdori asked %d times for one session", n)
+	}
+	// failed logins from one client: blocked after uploadLoginFailures
+	for range uploadLoginFailures {
+		do(testClient, expiredSession)
+	}
+	if status, code, _ := do(testClient, testSession); status != http.StatusTooManyRequests || code != codeRateLimited {
+		t.Errorf("after failed logins: %d %s", status, code)
 	}
 }
 
@@ -253,16 +383,16 @@ func TestIllustBackgroundItem(t *testing.T) {
 func TestUploadInterval(t *testing.T) {
 	u := testUploads(t, uploadConfig{interval: time.Minute})
 	now := time.Now()
-	if wait := u.admit("1.2.3.4", now); wait != 0 {
+	if wait := u.admit("someone", now); wait != 0 {
 		t.Fatalf("first upload waits %s", wait)
 	}
-	if wait := u.admit("1.2.3.4", now.Add(20*time.Second)); wait != 40*time.Second {
+	if wait := u.admit("someone", now.Add(20*time.Second)); wait != 40*time.Second {
 		t.Errorf("second upload waits %s, want 40s", wait)
 	}
-	if wait := u.admit("5.6.7.8", now.Add(20*time.Second)); wait != 0 {
-		t.Errorf("another client waits %s", wait)
+	if wait := u.admit("another", now.Add(20*time.Second)); wait != 0 {
+		t.Errorf("another account waits %s", wait)
 	}
-	if wait := u.admit("1.2.3.4", now.Add(time.Minute)); wait != 0 {
+	if wait := u.admit("someone", now.Add(time.Minute)); wait != 0 {
 		t.Errorf("after the interval: waits %s", wait)
 	}
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -291,7 +421,7 @@ func TestUploadFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if _, err := d.Pool.Exec(ctx, "TRUNCATE levels, level_moderation"); err != nil {
+	if _, err := d.Pool.Exec(ctx, "TRUNCATE levels, level_moderation, banned_uploaders"); err != nil {
 		t.Fatal(err)
 	}
 	u := testUploads(t, uploadConfig{})
@@ -440,9 +570,23 @@ func TestUploadFlow(t *testing.T) {
 	if err != nil || strings.Join(names, " ") != "bgm.mp3 chart.json cover.png level.json.gz" {
 		t.Errorf("level directory: %v, %v", names, err)
 	}
-	if l, err := d.Level(ctx, answer.UID); err != nil || l.Habahiro || l.Rating != 27 || l.Client != "GarupaEditor/test" ||
+	if l, err := d.Level(ctx, answer.UID); err != nil || l.Habahiro || l.Rating != 27 || l.Client != testClient || l.Uploader != testUsername ||
 		l.Difficulty != "expert" || !l.FullLength || l.PreviewFile != "" {
 		t.Errorf("stored level %+v, %v", l, err)
+	}
+
+	// a banned account cannot upload; unbanned, it can again
+	if err := d.Ban(ctx, testUsername, "测试"); err != nil {
+		t.Fatal(err)
+	}
+	if w := post(testUploadKey, fields, files); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), codeAccountBanned) {
+		t.Errorf("banned: %d %s", w.Code, w.Body)
+	}
+	if err := d.Unban(ctx, testUsername); err != nil {
+		t.Fatal(err)
+	}
+	if levels, _, err := d.Levels(ctx, db.LevelQuery{Uploader: testUsername}); err != nil || len(levels) != 2 {
+		t.Errorf("levels of %s: %d, %v", testUsername, len(levels), err)
 	}
 
 	// removed: neither listed nor served
