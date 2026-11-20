@@ -1173,25 +1173,12 @@ func BMSToGarupaJSON(data []byte) ([]byte, []string, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			if tail["type"] != "Directional" {
+			if tail["type"] == "Directional" {
+				// the tail starts on the root's own lane, the centre the wide
+				// combine keeps
+				tail["lane"] = float64(n.tail.button)
+			} else {
 				tail["lane"], tail["width"] = head["lane"], head["width"]
-			}
-			if tail["type"] == "Directional" && head["width"].(int) > 1 {
-				// a wide Long with a directional end: Garupa's Long needs a
-				// one-lane Directional tail, so it becomes a plain Slide
-				w := head["width"].(int)
-				first := head["lane"].(float64) - float64(w-1)/2
-				tail["width"] = w
-				if tail["direction"] == "Left" {
-					tail["lane"] = first + float64(w-1)
-				} else {
-					tail["lane"] = first
-				}
-				warnings = append(warnings, fmt.Sprintf("wide Long with a directional tail at beat %g emitted as a Slide", bmsBeat(n.tail.pos)))
-				key.fam = "A"
-				key.item = garupaItem{"type": "Slide", "connections": []garupaItem{head, tail}}
-				items = append(items, key)
-				continue
 			}
 			key.item = garupaItem{"type": "Slide", "long": true, "connections": []garupaItem{head, tail}}
 			items = append(items, key)

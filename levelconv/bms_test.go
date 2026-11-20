@@ -2,6 +2,7 @@ package levelconv
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 )
@@ -94,5 +95,33 @@ func TestLongMultipleDirectionalShape(t *testing.T) {
 		{"type":"Slide","long":true,"connections":[{"type":"Single","beat":1,"lane":3},{"type":"Directional","beat":2,"lane":4,"width":2,"direction":"Left"}]}]`
 	if _, err := ParseGarupaJSON([]byte(moved)); err == nil {
 		t.Error("a Directional tail off the head's lane was accepted as a Long")
+	}
+}
+
+// A wide Long root keeps its Directional tail on its centre lane, the left
+// middle lane of an even width (GarupaEditor garupaLongCenterLane).
+func TestWideLongDirectionalShape(t *testing.T) {
+	for _, c := range []struct {
+		head string
+		tail float64
+		long bool
+	}{
+		{`"lane":2,"width":3`, 2, true},   // lanes 1–3: centre 2
+		{`"lane":2.5,"width":2`, 2, true}, // lanes 2–3: left middle 2
+		{`"lane":2.5,"width":2`, 3, false},
+		{`"lane":2,"width":3`, 1, false},
+	} {
+		chart := fmt.Sprintf(`[{"type":"Header","data":"#HABAHIRO"},{"type":"BPM","beat":0,"value":120},
+			{"type":"Slide","long":true,"connections":[{"type":"Single","beat":1,%s},{"type":"Directional","beat":2,"lane":%g,"width":2,"direction":"Right"}]}]`, c.head, c.tail)
+		if !c.long {
+			if _, err := ParseGarupaJSON([]byte(chart)); err == nil {
+				t.Errorf("%s, tail %g: accepted off the head's centre lane", c.head, c.tail)
+			}
+			continue
+		}
+		ld, g := mustConvert(t, chart)
+		if g.Scored != 2 || archetypeCounts(ld)["LongTail"] != 1 {
+			t.Errorf("%s, tail %g: scored %d, %v", c.head, c.tail, g.Scored, archetypeCounts(ld))
+		}
 	}
 }

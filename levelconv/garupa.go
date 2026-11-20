@@ -160,7 +160,7 @@ func ParseGarupaJSON(data []byte) (*Chart, error) {
 			}
 			if len(item.Long) > 0 {
 				if string(item.Long) != "true" || !isLongSlideShape(slide.Connections) {
-					return nil, fmt.Errorf("%s: Slide long is only true on two nodes of one lane span with a Single/Skill head and a later Single/Skill/Flick tail, or a Directional tail starting from the head's lane", label)
+					return nil, fmt.Errorf("%s: Slide long is only true on two nodes of one lane span with a Single/Skill head and a later Single/Skill/Flick tail, or a Directional tail starting on the head's centre lane", label)
 				}
 				slide.Long = true
 			}
@@ -182,23 +182,25 @@ func ParseGarupaJSON(data []byte) (*Chart, error) {
 	return chart, nil
 }
 
-// isLongSlideShape is the original Long shape: two nodes on one lane span,
-// a Single/Skill head and a later Single/Skill/Flick/Directional tail. A
-// Directional tail starts from the head's lane (its lane) and may span
-// several lanes toward its direction: the original Long multiple
-// directional end (long_end_dir_flick plus add_long_dir_flick).
+// isLongSlideShape is the original Long shape: a Single/Skill head and a
+// later Single/Skill/Flick tail on its lane span, or a later Directional tail
+// whose root is the head's centre lane: the root the original keeps when it
+// merges a wide Long, ⌊(first + last) / 2⌋ (GarupaEditor
+// garupaLongCenterLane). The Directional tail may span several lanes from
+// there toward its direction: the original Long multiple directional end
+// (long_end_dir_flick plus add_long_dir_flick).
 func isLongSlideShape(conns []ChartNote) bool {
 	if len(conns) != 2 {
 		return false
 	}
 	h, t := conns[0], conns[1]
-	if (h.Kind != KindSingle && h.Kind != KindSkill) || h.Lane != t.Lane || t.Beat <= h.Beat {
+	if (h.Kind != KindSingle && h.Kind != KindSkill) || t.Beat <= h.Beat {
 		return false
 	}
 	if t.Kind == KindDirectional {
-		return h.Width == 1
+		return t.Lane == h.Lane+math.Floor(float64(h.Width-1)/2)
 	}
-	return (t.Kind == KindSingle || t.Kind == KindSkill || t.Kind == KindFlick) && h.Width == t.Width
+	return h.Lane == t.Lane && (t.Kind == KindSingle || t.Kind == KindSkill || t.Kind == KindFlick) && h.Width == t.Width
 }
 
 // validateHabahiro: the original merges wide notes only under #HABAHIRO, and
