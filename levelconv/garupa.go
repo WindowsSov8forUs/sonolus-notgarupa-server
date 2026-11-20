@@ -16,6 +16,10 @@ import (
 //	{"type":"SV", beat, value, timingGroup?}
 //	{"type":"Header", data:"#HABAHIRO"}                     // chart-wide, at most one
 //	{"type":"System", beat, data:"#LANE_CHANGE"}            // HABAHIRO lane change
+//
+// A Directional's lane is its root, where its arrow starts; any other note's
+// lane is the centre of the width lanes it covers (lanes 2–3 of a width-2
+// note: 2.5).
 
 // NoteKind is the type of a Garupa note or slide connection.
 type NoteKind int
@@ -40,7 +44,10 @@ const (
 // GlobalTimingGroup is the timing group of notes and SV events without one.
 const GlobalTimingGroup = "#Global"
 
-// ChartNote is a top-level note or one slide connection.
+// ChartNote is a top-level note or one slide connection. Lane is the first
+// lane of a non-Directional note's span, as the original counts a wide note's
+// buttons from its left (ParseGarupaJSON converts the JSON's centre); a
+// Directional's lane is its root.
 type ChartNote struct {
 	Kind        NoteKind
 	Beat        float64
@@ -270,7 +277,21 @@ func parseNote(item rawItem, label string) (ChartNote, error) {
 		return note, fmt.Errorf("%s: only Directional may be wider than 7 lanes", label)
 	}
 	note.Beat, note.Lane, note.Width = *item.Beat, *item.Lane, int(width)
+	if note.Kind != KindDirectional {
+		note.Lane = spanStart(note.Lane, note.Width)
+	}
 	return note, nil
+}
+
+// spanStart is the first lane of a span width lanes wide centred on centre.
+// A start that is an exact decimal (to 1e-6) is kept exact, so an original
+// virtual lane stays one.
+func spanStart(centre float64, width int) float64 {
+	start := centre - float64(width-1)/2
+	if decimal := math.Round(start*1e6) / 1e6; math.Abs(decimal-start) < 1e-9 {
+		return decimal
+	}
+	return start
 }
 
 func timingGroup(value *string, label string) (string, error) {

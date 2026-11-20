@@ -1071,12 +1071,16 @@ func bmsLaneSpan(n *bmsNote) (int, int, error) {
 
 type garupaItem = map[string]any
 
+// bmsCentre is a non-Directional note's Garupa JSON lane: the centre of the
+// width lanes from first.
+func bmsCentre(first float64, width int) float64 { return first + float64(width-1)/2 }
+
 func bmsSimple(kind string, n *bmsNote) (garupaItem, error) {
 	l, w, err := bmsLaneSpan(n)
 	if err != nil {
 		return nil, err
 	}
-	return garupaItem{"type": kind, "beat": bmsBeat(n.pos), "lane": l, "width": w}, nil
+	return garupaItem{"type": kind, "beat": bmsBeat(n.pos), "lane": bmsCentre(float64(l), w), "width": w}, nil
 }
 
 // bmsNodeJSON is one Slide / Long connection: only after-nodes take the
@@ -1097,7 +1101,7 @@ func bmsNodeJSON(n *bmsNote, head bool) (garupaItem, error) {
 		}
 		return garupaItem{"type": "Directional", "beat": bmsBeat(n.pos), "lane": l, "width": 1 + len(n.adds), "direction": dir}, nil
 	case inSet(g, 3, 8, 9):
-		return garupaItem{"type": "Flick", "beat": bmsBeat(n.pos), "lane": l, "width": w}, nil
+		return garupaItem{"type": "Flick", "beat": bmsBeat(n.pos), "lane": bmsCentre(float64(l), w), "width": w}, nil
 	case n.invisible && !head:
 		sign := 0
 		switch n.vdir {
@@ -1106,13 +1110,13 @@ func bmsNodeJSON(n *bmsNote, head bool) (garupaItem, error) {
 		case 2:
 			sign = 1
 		}
-		return garupaItem{"type": "Hidden", "beat": bmsBeat(n.pos), "lane": float64(100*l+sign*n.vdist) / 100, "width": w}, nil
+		return garupaItem{"type": "Hidden", "beat": bmsBeat(n.pos), "lane": bmsCentre(float64(100*l+sign*n.vdist)/100, w), "width": w}, nil
 	}
 	kind := "Single"
 	if n.add == 2 {
 		kind = "Skill"
 	}
-	return garupaItem{"type": kind, "beat": bmsBeat(n.pos), "lane": l, "width": w}, nil
+	return garupaItem{"type": kind, "beat": bmsBeat(n.pos), "lane": bmsCentre(float64(l), w), "width": w}, nil
 }
 
 type bmsKeyed struct {
@@ -1176,11 +1180,12 @@ func BMSToGarupaJSON(data []byte) ([]byte, []string, error) {
 				// a wide Long with a directional end: Garupa's Long needs a
 				// one-lane Directional tail, so it becomes a plain Slide
 				w := head["width"].(int)
+				first := head["lane"].(float64) - float64(w-1)/2
 				tail["width"] = w
 				if tail["direction"] == "Left" {
-					tail["lane"] = head["lane"].(int) + w - 1
+					tail["lane"] = first + float64(w-1)
 				} else {
-					tail["lane"] = head["lane"]
+					tail["lane"] = first
 				}
 				warnings = append(warnings, fmt.Sprintf("wide Long with a directional tail at beat %g emitted as a Slide", bmsBeat(n.tail.pos)))
 				key.fam = "A"

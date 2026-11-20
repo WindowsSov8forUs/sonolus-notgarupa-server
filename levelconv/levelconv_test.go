@@ -196,7 +196,7 @@ func TestLongFlag(t *testing.T) {
 func TestHabahiro(t *testing.T) {
 	ld, g := mustConvert(t, `[{"type":"Header","data":"#HABAHIRO"},{"type":"BPM","beat":0,"value":120},
 		{"type":"System","beat":8,"data":"#LANE_CHANGE"},{"type":"System","beat":16,"data":"#LANE_CHANGE"},
-		{"type":"Single","beat":1,"lane":1,"width":4}]`)
+		{"type":"Single","beat":1,"lane":2.5,"width":4}]`)
 	init, _ := entityData(ld.Entities[0])
 	if init["habahiro"] != 1 || init["laneChangeBeat"] != 16 || g.LaneChangeTime != 8 {
 		t.Errorf("habahiro data %v, lane change time %v", init, g.LaneChangeTime)
@@ -204,7 +204,7 @@ func TestHabahiro(t *testing.T) {
 	for _, e := range ld.Entities {
 		if e.Archetype == "TapNote" {
 			v, _ := entityData(e)
-			// a HABAHIRO wide note is drawn on its span centre
+			// a HABAHIRO wide note's JSON lane is its span centre, as it is drawn
 			if v["width"] != 4 || v["spriteStart"] != 1 || v["lane"] != 2.5 {
 				t.Errorf("wide tap %v", v)
 			}
