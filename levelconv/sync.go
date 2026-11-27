@@ -54,7 +54,12 @@ const (
 
 // noteArrivalDefault is the arrival time at the default note speed (5.0),
 // used to decide whether an SV axis changes a note's motion (projectedItem).
-// Sync lines are paired for every note speed instead (pairSyncLines).
+// GarupaEditor decides it with the session's own arrival time
+// (GetNoteArrivalSeconds, 1e92f314), but the projection fixes the batch
+// order, and with it the entity order and directional groups, which the
+// level data carries before the player picks a speed; the default speed is
+// the closest single choice. Sync lines are paired for every note speed
+// (pairSyncLines).
 const noteArrivalDefault = 3.5
 
 // rec is one GarupaEditor batch record (a root, a directional member, a Slide
@@ -143,7 +148,9 @@ func addGame(familyA bool, dir int) int {
 
 // projectedItem reports whether GarupaEditor moves the item to its extension
 // (projection) path: geometry the original buttons cannot carry, Hidden Slide
-// endpoints, backwards node times, or an SV axis that changes its motion.
+// endpoints, a Flick or Directional before a Slide's last node (gesture
+// nodes, which the original has not), backwards node times, or an SV axis
+// that changes its motion.
 func projectedItem(it ChartItem, tempo *Tempo, groups map[string]*TimingGroup) bool {
 	var nodes []ChartNote
 	owner := ""
@@ -151,6 +158,11 @@ func projectedItem(it ChartItem, tempo *Tempo, groups map[string]*TimingGroup) b
 		nodes, owner = it.Slide.Connections, it.Slide.TimingGroup
 		if nodes[0].Kind == KindHidden || nodes[len(nodes)-1].Kind == KindHidden {
 			return true
+		}
+		for _, c := range nodes[:len(nodes)-1] {
+			if c.Kind == KindFlick || c.Kind == KindDirectional {
+				return true
+			}
 		}
 		if tempo.Folded() {
 			for i := 1; i < len(nodes); i++ {

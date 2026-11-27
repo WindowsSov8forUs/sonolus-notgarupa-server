@@ -370,3 +370,71 @@ func TestFullLength(t *testing.T) {
 		t.Errorf("SetFullLength(false): %d entries left", n)
 	}
 }
+
+// "#0", the number 0, "#Global" and "" name the global group; another number
+// n names "#n"; a Slide connection naming the global group follows its Slide
+// (GarupaEditor parseTimingGroup, f7a8003c).
+func TestTimingGroupAliases(t *testing.T) {
+	chart, err := ParseGarupaJSON([]byte(`[{"type":"BPM","beat":0,"value":120},
+		{"type":"SV","beat":0,"value":2,"timingGroup":"#0"},
+		{"type":"SV","beat":0,"value":2,"timingGroup":0},
+		{"type":"SV","beat":0,"value":0.5,"timingGroup":2.4},
+		{"type":"Single","beat":1,"lane":2,"width":1,"timingGroup":" #0 "},
+		{"type":"Single","beat":1,"lane":3,"width":1,"timingGroup":"#2"},
+		{"type":"Slide","timingGroup":"#2","connections":[{"type":"Single","beat":2,"lane":2,"width":1,"timingGroup":"#Global"},
+			{"type":"Single","beat":3,"lane":2,"width":1,"timingGroup":0}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := chart.Items[1].SV.TimingGroup + chart.Items[2].SV.TimingGroup; g != "" {
+		t.Errorf("global SV aliases read as %q", g)
+	}
+	if g := chart.Items[3].SV.TimingGroup; g != "#2" {
+		t.Errorf("numeric group 2.4 read as %q, want #2", g)
+	}
+	if g := chart.Items[4].Note.TimingGroup; g != "" {
+		t.Errorf(`" #0 " read as %q`, g)
+	}
+	_, g, err := Convert(chart, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range g.Notes {
+		want := "#2"
+		if n.Beat == 1 && n.Lane == 2 {
+			want = GlobalTimingGroup
+		}
+		if n.Group != want {
+			t.Errorf("%s at beat %v lane %v: group %q, want %q", n.Archetype, n.Beat, n.Lane, n.Group, want)
+		}
+	}
+	if len(g.Groups) != 2 {
+		t.Errorf("groups %v, want #Global and #2", g.Groups)
+	}
+	for _, bad := range []string{`true`, `[0]`, `{}`} {
+		if _, err := ParseGarupaJSON([]byte(`[{"type":"BPM","beat":0,"value":120},{"type":"Single","beat":1,"lane":2,"width":1,"timingGroup":` + bad + `}]`)); err == nil {
+			t.Errorf("accepted timingGroup %s", bad)
+		}
+	}
+}
+
+// A Slide with a Flick or Directional before its last node is an extension
+// item (projected), as GarupaEditor routes gesture-node Slides (1e92f314).
+func TestProjectedGestureSlide(t *testing.T) {
+	chart, err := ParseGarupaJSON([]byte(`[{"type":"BPM","beat":0,"value":120},
+		{"type":"Slide","connections":[{"type":"Single","beat":1,"lane":2,"width":1},{"type":"Flick","beat":2,"lane":2,"width":1}]},
+		{"type":"Slide","connections":[{"type":"Flick","beat":1,"lane":2,"width":1},{"type":"Single","beat":2,"lane":2,"width":1}]},
+		{"type":"Slide","connections":[{"type":"Single","beat":1,"lane":2,"width":1},{"type":"Directional","beat":2,"lane":2,"width":2,"direction":"Right"},{"type":"Single","beat":3,"lane":2,"width":1}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempo, err := buildTempo(chart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, true, true} {
+		if got := projectedItem(chart.Items[i+1], tempo, nil); got != want {
+			t.Errorf("slide %d projected %v, want %v", i, got, want)
+		}
+	}
+}

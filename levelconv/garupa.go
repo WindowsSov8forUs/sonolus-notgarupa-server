@@ -105,7 +105,7 @@ type rawItem struct {
 	Width       *float64        `json:"width"`
 	Direction   string          `json:"direction"`
 	Value       *float64        `json:"value"`
-	TimingGroup *string         `json:"timingGroup"`
+	TimingGroup json.RawMessage `json:"timingGroup"`
 	Connections []rawItem       `json:"connections"`
 	Long        json.RawMessage `json:"long"`
 	Data        string          `json:"data"`
@@ -296,14 +296,31 @@ func spanStart(centre float64, width int) float64 {
 	return start
 }
 
-func timingGroup(value *string, label string) (string, error) {
-	if value == nil {
+// timingGroup reads a timingGroup field (GarupaEditor parseTimingGroup):
+// missing, null, empty, "#Global" and "#0" name the global group, as the
+// number 0 does; any other number n names "#n" (rounded, negatives to 0).
+// The global group is returned as "" (inherit), so a Slide connection naming
+// it follows its Slide's group, as in GarupaEditor.
+func timingGroup(value json.RawMessage, label string) (string, error) {
+	if len(value) == 0 || string(value) == "null" {
 		return "", nil
 	}
-	if strings.TrimSpace(*value) == "" || *value == GlobalTimingGroup {
-		return GlobalTimingGroup, nil
+	var name string
+	if err := json.Unmarshal(value, &name); err == nil {
+		name = strings.TrimSpace(name)
+		if name == "" || name == GlobalTimingGroup || name == "#0" {
+			return "", nil
+		}
+		return name, nil
 	}
-	return *value, nil
+	var number float64
+	if err := json.Unmarshal(value, &number); err != nil || !finite(number) {
+		return "", fmt.Errorf("%s: timingGroup must be a string or a finite number", label)
+	}
+	if n := math.Max(0, math.Floor(number+0.5)); n > 0 {
+		return fmt.Sprintf("#%.0f", n), nil
+	}
+	return "", nil
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
