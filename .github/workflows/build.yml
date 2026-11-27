@@ -4,8 +4,10 @@ name: Build
 # architecture in the matrix (one archive per target) and builds the
 # linux/amd64 + linux/arm64 server image (Dockerfile). The image is pushed to
 # ghcr.io/<owner>/sonolus-notgarupa-server as `edge` from main and as
-# <version>, <major>.<minor> and `latest` from a v* tag; a v* tag also
-# publishes the archives and their checksums as a GitHub Release.
+# <version>, <major>.<minor> and `latest` from a v* tag. Nothing is uploaded
+# as an Actions artifact: a v* tag creates a draft GitHub Release, each target
+# attaches its archive to it, and the release job adds the checksums and
+# publishes it.
 #
 # To cut a release:
 #   git tag -a v0.1.0 -m "v0.1.0"
@@ -60,8 +62,37 @@ jobs:
       - run: go test -count=1 -p 1 ./...
       - run: for f in deploy/*.sh; do sh -n "$f"; done
 
-  build:
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: test
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # a release published on the web (which pushed the tag) keeps its notes
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          {
+            echo "### 安装"
+            echo
+            echo "Docker：见仓库 \`deploy/\`（\`docker compose up -d\`），镜像 \`ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}\`。"
+            echo
+            echo "直接运行：下载对应平台的压缩包，其中有 \`devserver\`（服务器）与 \`levelconv\`（谱面转换器），参数见压缩包内的 README。"
+          } > notes.md
+          prerelease=""; [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes $prerelease
+
+  build:
+    needs: [test, draft]
+    # draft is skipped off a tag
+    if: ${{ !cancelled() && needs.test.result == 'success' && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    permissions:
+      contents: write
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -95,14 +126,11 @@ jobs:
           fi
           rm -r dist/pkg
           ls -l dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.NAME }}_${{ matrix.goos }}_${{ matrix.goarch }}
-          path: dist/*
-          if-no-files-found: error
-          # Only the release job of the same run reads it; kept a day so stale builds do not fill the
-          # account's artifact storage.
-          retention-days: 1
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
   image:
     needs: test
@@ -130,6 +158,9 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=edge,branch=main
       - uses: docker/build-push-action@v6
+        env:
+          # the build record would be an Actions artifact
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -143,29 +174,17 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, image]
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      # only the archives: build-push-action also uploads a build record
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: ${{ env.NAME }}_*
-          path: dist
-          merge-multiple: true
-      - name: Publish release
+      - name: Add the checksums and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd dist
+          mkdir dist && cd dist
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "${NAME}_*"
           sha256sum -- * > checksums.txt
-          {
-            echo "### 安装"
-            echo
-            echo "Docker：见仓库 \`deploy/\`（\`docker compose up -d\`），镜像 \`ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}\`。"
-            echo
-            echo "直接运行：下载对应平台的压缩包，其中有 \`devserver\`（服务器）与 \`levelconv\`（谱面转换器），参数见压缩包内的 README。"
-          } > ../notes.md
-          prerelease=""; [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
-          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes-file ../notes.md --generate-notes $prerelease
+          gh release upload "$GITHUB_REF_NAME" checksums.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
