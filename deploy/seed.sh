@@ -58,7 +58,7 @@ mkdir -p "$DATA/engine" "$DATA/packs" "$DATA/store" "$DATA/cache/generator" "$DA
 exec 9>"$DATA/seed.lock"
 if ! flock -n 9; then
 	log "another seed is running"
-	exit 1
+	exit 75 # EX_TEMPFAIL: the launcher takes it as busy, not as a failed install
 fi
 rm -rf "$DATA"/tmp/seed.* # left by an interrupted run
 work=$(mktemp -d "$DATA/tmp/seed.XXXXXX")

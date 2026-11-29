@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
 )
 
 // updateStatus is the outcome of the last check.
@@ -98,7 +100,9 @@ func (l *launcher) check(ctx context.Context, s scope) error {
 	var errs []error
 	if len(content) > 0 {
 		if l.cfg.content == policyAuto || s == scopeContent {
-			if err := l.updateContent(ctx, content); err != nil {
+			if err := l.updateContent(ctx, content); errors.Is(err, errSeedBusy) {
+				// not an error: retried at the next check
+			} else if err != nil {
 				errs = append(errs, fmt.Errorf("content: %w", err))
 			} else {
 				l.mu.Lock()
@@ -216,6 +220,12 @@ func (l *launcher) activeTags() (map[string]string, []byte, error) {
 	return tags, raw, nil
 }
 
+// seedBusyExit is seed.sh's exit status when another seed holds its lock (EX_TEMPFAIL).
+const seedBusyExit = 75
+
+// errSeedBusy: updateContent installed nothing because another seed was running.
+var errSeedBusy = errors.New("another seed is running")
+
 // updateContent installs the given component releases with seed.sh (the
 // other components stay at their active release) and waits until the server
 // has loaded them. Content the server refuses is rolled back and its releases
@@ -255,6 +265,19 @@ func (l *launcher) updateContent(ctx context.Context, content map[string]string)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
+		// Another seed (one run by hand) holds the lock: nothing was installed or failed; the next check
+		// sees what it installed.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == seedBusyExit {
+			log.Printf("another seed is running; %s is left to the next check", describe(content))
+			for _, c := range components {
+				if tag, ok := content[c]; ok {
+					l.events.add(db.UpdateEvent{Component: c, Action: "skip", From: active[c], To: tag, OK: true,
+						Message: "another seed is running"})
+				}
+			}
+			return errSeedBusy
+		}
 		err = fmt.Errorf("seed: %w", err)
 		record("install", err)
 		return err

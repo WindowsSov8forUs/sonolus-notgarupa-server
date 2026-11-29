@@ -12,7 +12,7 @@ import (
 type UpdateEvent struct {
 	At        time.Time `json:"at"`
 	Component string    `json:"component"` // server, engine, skin, effect, particle, background
-	Action    string    `json:"action"`    // available, install, refuse, switch, rollback, crash, restart
+	Action    string    `json:"action"`    // available, install, skip, refuse, switch, rollback, crash, restart
 	From      string    `json:"from,omitempty"`
 	To        string    `json:"to,omitempty"`
 	OK        bool      `json:"ok"`

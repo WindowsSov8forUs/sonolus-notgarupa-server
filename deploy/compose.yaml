@@ -4,8 +4,11 @@
 # database in ${NOTGARUPA_PGDATA:-./pgdata}.
 #
 #   docker compose up -d                          start (the first start generates the packs)
-#   docker compose run --rm server seed           update the engine and the packs (the server
-#                                                 switches to them without a restart)
+#   docker compose exec server /app/launcher apply content
+#                                                 update the engine and the packs (the server
+#                                                 switches to them without a restart; recorded
+#                                                 in `launcher history`)
+#   docker compose run --rm server seed           the same with the server stopped
 #   docker compose --profile tunnel up -d         also run the Cloudflare tunnel
 #   docker compose exec server /app/launcher status
 #                                                 versions and available updates (also: check,
