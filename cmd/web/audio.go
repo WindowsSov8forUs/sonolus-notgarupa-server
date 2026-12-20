@@ -13,7 +13,7 @@ type audioPlayer struct {
 	el         js.Value
 	playingURL *ui.Signal[string]
 	loading    *ui.Signal[bool]
-	failed     *ui.Signal[bool]
+	failedURL  *ui.Signal[string]
 	post       func(func())
 	seq        uint64
 	callbacks  []js.Func
@@ -27,7 +27,7 @@ func newAudioPlayer() *audioPlayer {
 		el:         el,
 		playingURL: ui.NewSignal(""),
 		loading:    ui.NewSignal(false),
-		failed:     ui.NewSignal(false),
+		failedURL:  ui.NewSignal(""),
 	}
 	listen := func(event string, fn func()) {
 		cb := js.FuncOf(func(js.Value, []js.Value) any {
@@ -41,16 +41,16 @@ func newAudioPlayer() *audioPlayer {
 	}
 	listen("playing", func() {
 		p.loading.Set(false)
-		p.failed.Set(false)
+		p.failedURL.Set("")
 	})
 	listen("ended", func() {
 		p.playingURL.Set("")
 		p.loading.Set(false)
 	})
 	listen("error", func() {
-		if p.playingURL.Peek() != "" {
+		if cur := p.playingURL.Peek(); cur != "" {
 			p.loading.Set(false)
-			p.failed.Set(true)
+			p.failedURL.Set(cur)
 			p.playingURL.Set("")
 		}
 	})
@@ -73,7 +73,7 @@ func (p *audioPlayer) Toggle(src string) {
 	}
 	p.seq++
 	seq := p.seq
-	p.failed.Set(false)
+	p.failedURL.Set("")
 	p.loading.Set(true)
 	p.playingURL.Set(src)
 	p.el.Set("src", src)
@@ -97,7 +97,7 @@ func (p *audioPlayer) Toggle(src string) {
 				p.post(func() {
 					if p.seq == seq {
 						p.loading.Set(false)
-						p.failed.Set(true)
+						p.failedURL.Set(src)
 						p.playingURL.Set("")
 					}
 				})
@@ -117,4 +117,5 @@ func (p *audioPlayer) Stop() {
 	}
 	p.playingURL.Set("")
 	p.loading.Set(false)
+	p.failedURL.Set("")
 }

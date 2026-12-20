@@ -17,6 +17,7 @@ import (
 
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/internal/webshare"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
@@ -42,7 +43,7 @@ func loadTestSite(t *testing.T) *site {
 
 func TestWebRoutesAnd404s(t *testing.T) {
 	s := loadTestSite(t)
-	mux := newMux(s, nil, "1.1.4")
+	mux := newMux(s, &uploads{}, "1.1.4")
 
 	// Home and subserver literal routes
 	for _, p := range []string{"/", "/official", "/bestdori", "/test"} {
@@ -67,7 +68,7 @@ func TestWebRoutesAnd404s(t *testing.T) {
 
 	// All 6 item kinds across all 4 sources: info, list, and existing engine detail
 	for _, src := range levelSources {
-		for _, kind := range itemKinds {
+		for _, kind := range webshare.ItemKinds {
 			for _, leaf := range []string{"info", "list"} {
 				p := src.path + "/" + kind + "/" + leaf
 				w := httptest.NewRecorder()
@@ -173,7 +174,7 @@ func TestShellMetaAndHiddenNoIndex(t *testing.T) {
 	if err := slowSite.load(contentConfig{Dist: dist, Resources: filepath.Join(dist, "resources.json"), Packs: []string{pack}, EngineVersion: "local", PackVersions: map[string]string{}}); err != nil {
 		t.Fatal(err)
 	}
-	slowMux := newMux(slowSite, nil, "1.1.4")
+	slowMux := newMux(slowSite, &uploads{}, "1.1.4")
 
 	w404 := httptest.NewRecorder()
 	slowMux.ServeHTTP(w404, httptest.NewRequest(http.MethodGet, "http://example.com/official/levels/missing", nil))
@@ -189,6 +190,22 @@ func TestShellMetaAndHiddenNoIndex(t *testing.T) {
 	}
 	if time.Since(start) > shellFetchTimeout+time.Second {
 		t.Errorf("timeout shell took too long: %s", time.Since(start))
+	}
+
+	// Unconfigured uploads -> 404; configured but DB not connected -> 200 generic shell
+	unconfiguredMux := newMux(loadTestSite(t), &uploads{}, "1.1.4")
+	wUnconf := httptest.NewRecorder()
+	unconfiguredMux.ServeHTTP(wUnconf, httptest.NewRequest(http.MethodGet, "http://example.com/levels/missing0", nil))
+	if wUnconf.Code != http.StatusNotFound {
+		t.Errorf("unconfigured uploads GET /levels/missing0: %d, want 404", wUnconf.Code)
+	}
+	connectingUploads := &uploads{}
+	connectingUploads.dbConfigured.Store(true)
+	connectingMux := newMux(loadTestSite(t), connectingUploads, "1.1.4")
+	wConn := httptest.NewRecorder()
+	connectingMux.ServeHTTP(wConn, httptest.NewRequest(http.MethodGet, "http://example.com/levels/abc12345", nil))
+	if wConn.Code != http.StatusOK || !strings.Contains(wConn.Body.String(), `href="sonolus://example.com/levels/abc12345"`) {
+		t.Errorf("configured-but-unconnected GET /levels/abc12345: %d %.300s", wConn.Code, wConn.Body.String())
 	}
 
 	// Root uploaded levels (requires NOTGARUPA_TEST_DATABASE_URL)
@@ -315,7 +332,7 @@ func TestStatusEndpoint(t *testing.T) {
 	if err := s.load(contentConfig{Dist: eng1, Resources: filepath.Join(eng1, "resources.json"), Packs: []string{pack1}, EngineVersion: "local", PackVersions: map[string]string{}}); err != nil {
 		t.Fatal(err)
 	}
-	mux := newMux(s, nil, "1.1.4")
+	mux := newMux(s, &uploads{}, "1.1.4")
 
 	readStatus := func() map[string]any {
 		t.Helper()
@@ -465,7 +482,7 @@ func TestMediaRangeAndMime(t *testing.T) {
 
 func TestWebAssetsEncoding(t *testing.T) {
 	s := loadTestSite(t)
-	mux := newMux(s, nil, "1.1.4")
+	mux := newMux(s, &uploads{}, "1.1.4")
 
 	// With gzip
 	reqGZ := httptest.NewRequest(http.MethodGet, "http://example.com"+wasmURL, nil)

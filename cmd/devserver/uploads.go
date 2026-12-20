@@ -113,10 +113,11 @@ type accountChecker interface {
 func (c uploadConfig) maxBytes() int64 { return c.bandwidth * int64(c.timeout/time.Second) }
 
 type uploads struct {
-	engine string
-	cfg    uploadConfig
-	db     atomic.Pointer[db.DB]
-	slots  chan struct{}
+	engine       string
+	cfg          uploadConfig
+	db           atomic.Pointer[db.DB]
+	dbConfigured atomic.Bool
+	slots        chan struct{}
 
 	mu       sync.Mutex
 	started  map[string]time.Time      // account → when its last upload started
@@ -165,9 +166,12 @@ func newUploads(engine string, cfg uploadConfig) (*uploads, error) {
 		sessions: map[string]checkedSession{}, failures: map[string]loginFailures{}}, nil
 }
 
+var errDBUnavailable = errors.New("uploads database is not connected yet")
+
 // connect opens the database in the background (retrying), then converts
 // again the levels of an older converter version.
 func (u *uploads) connect(ctx context.Context, url string) {
+	u.dbConfigured.Store(true)
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 		d, err := db.Open(attempt, url)
@@ -815,17 +819,18 @@ func newLevelID() string {
 
 // enabled reports whether uploads are configured and connected to a database.
 func (u *uploads) enabled() bool {
-	return u != nil && len(u.cfg.keys) > 0 && u.db.Load() != nil
+	return len(u.cfg.keys) > 0 && u.db.Load() != nil
 }
 
-// lookupLevel returns a published level by id, or db.ErrNotFound when the
-// database is unavailable, the level is missing, or it is not published.
+// lookupLevel returns a published level by id. When no database or upload key
+// is configured it returns db.ErrNotFound; when configured but not yet
+// connected it returns errDBUnavailable so the web shell degrades to 200.
 func (u *uploads) lookupLevel(ctx context.Context, id string) (db.Level, error) {
-	if u == nil {
-		return db.Level{}, db.ErrNotFound
-	}
 	d := u.db.Load()
 	if d == nil {
+		if u.dbConfigured.Load() || len(u.cfg.keys) > 0 {
+			return db.Level{}, errDBUnavailable
+		}
 		return db.Level{}, db.ErrNotFound
 	}
 	l, err := d.Level(ctx, id)

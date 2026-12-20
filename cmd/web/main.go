@@ -14,6 +14,7 @@ import (
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	coreserver "github.com/WindowsSov8forUs/sonolus-core-go/core/server"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/internal/webshare"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -47,7 +48,7 @@ type webApp struct {
 	locale      *ui.Signal[string]
 	winWidth    *ui.Signal[int]
 	audio       *audioPlayer
-	status      *ui.Signal[*apiStatus]
+	status      *ui.Signal[*webshare.StatusResponse]
 	copiedKey   *ui.Signal[string]
 	copyTimer   *time.Timer
 	post        func(func())
@@ -55,6 +56,24 @@ type webApp struct {
 	resizeBound bool
 	resizeFunc  js.Func
 	lastLoc     string
+}
+
+func browserLocales() []string {
+	nav := js.Global().Get("navigator")
+	langs := nav.Get("languages")
+	if langs.Type() == js.TypeObject && !langs.IsNull() {
+		if n := langs.Length(); n > 0 {
+			out := make([]string, n)
+			for i := range n {
+				out[i] = langs.Index(i).String()
+			}
+			return out
+		}
+	}
+	if lang := nav.Get("language"); lang.Type() == js.TypeString {
+		return []string{lang.String()}
+	}
+	return nil
 }
 
 func browserLocation() string {
@@ -71,7 +90,7 @@ func browserHost() string {
 }
 
 func setDocumentLang(locale string) {
-	js.Global().Get("document").Get("documentElement").Set("lang", HTMLLang(locale))
+	js.Global().Get("document").Get("documentElement").Set("lang", webshare.HTMLLang(locale))
 }
 
 func removeShell() {
@@ -87,9 +106,20 @@ func openDeepLink(target string) {
 	js.Global().Get("location").Call("assign", target)
 }
 
+func levelsFromSections(sections []coreserver.ServerItemSection) []resource.LevelItem {
+	var items []resource.LevelItem
+	for _, sec := range sections {
+		for _, raw := range sec.Items {
+			if lv, ok := raw.(resource.LevelItem); ok {
+				items = append(items, lv)
+			}
+		}
+	}
+	return items
+}
+
 func newWebApp() *webApp {
-	navLang := js.Global().Get("navigator").Get("language").String()
-	initialLocale := NormalizeLocale(navLang)
+	initialLocale := webshare.MatchLocale(browserLocales()...)
 	setDocumentLang(initialLocale)
 
 	initialLoc := browserLocation()
@@ -100,16 +130,15 @@ func newWebApp() *webApp {
 	router.HistoryMode = ui.HistoryPath
 	router.Transition = ui.PageFade
 
-	app := &webApp{
+	return &webApp{
 		router:    router,
 		locale:    ui.NewSignal(initialLocale),
 		winWidth:  ui.NewSignal(js.Global().Get("innerWidth").Int()),
 		audio:     newAudioPlayer(),
-		status:    ui.NewSignal[*apiStatus](nil),
+		status:    ui.NewSignal[*webshare.StatusResponse](nil),
 		copiedKey: ui.NewSignal(""),
 		lastLoc:   router.Location(),
 	}
-	return app
 }
 
 func (a *webApp) t() uiStrings { return stringsFor(a.locale.Get()) }
@@ -137,9 +166,8 @@ func (a *webApp) copyText(c *ui.Context, key, text string) {
 }
 
 func (a *webApp) copyButtonLabel(key, defaultLabel string) string {
-	cur := a.copiedKey.Get()
 	t := a.t()
-	switch cur {
+	switch a.copiedKey.Get() {
 	case key:
 		return t.copied
 	case "err:" + key:
@@ -147,6 +175,71 @@ func (a *webApp) copyButtonLabel(key, defaultLabel string) string {
 	default:
 		return defaultLabel
 	}
+}
+
+func (a *webApp) bindRouteLoad(r *ui.Route, timeout time.Duration, prepare func() (key string, reset func(), run func(ctx context.Context, apply func(func())))) {
+	c := ui.Current()
+	var seq uint64
+	var loadedKey string
+	ui.Effect(func() {
+		if !r.Active() {
+			return
+		}
+		key, reset, run := prepare()
+		if key == loadedKey {
+			return
+		}
+		loadedKey = key
+		if reset != nil {
+			reset()
+		}
+		seq++
+		mySeq := seq
+		apply := func(fn func()) {
+			c.Post(func() {
+				if seq == mySeq {
+					fn()
+				}
+			})
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			run(ctx, apply)
+		}()
+	})
+}
+
+func (a *webApp) asyncView(loaded, notFound *ui.Signal[bool], errSig *ui.Signal[string], retry func(), content func()) {
+	ui.Show(func() bool { return !loaded.Get() }, func() {
+		ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
+	}, func() {
+		showErrAndContent := func() {
+			ui.Show(func() bool { return errSig.Get() != "" }, func() {
+				a.card(func() {
+					ui.Text(func() string { return a.t().loadError + errSig.Get() }).Style(s.TextColor(appPalette.badgeText))
+					if retry != nil {
+						ui.Row().Children(func() {
+							ui.Button(func() string { return a.t().retry }).OnClick(retry)
+						})
+					}
+				})
+			}, content)
+		}
+		if notFound == nil {
+			showErrAndContent()
+			return
+		}
+		ui.Show(notFound.Get, func() {
+			a.card(func() {
+				ui.Text("404").Style(s.FontSize(28), s.FontWeight(s.Bold))
+				ui.Text(func() string { return a.t().notFound }).Style(s.TextColor(appPalette.muted))
+				ui.Row().Children(func() {
+					ui.PrimaryButton(func() string { return a.t().backHome }).OnClick(func() { a.router.Push("/") })
+				})
+			})
+		}, showErrAndContent)
+	})
 }
 
 func (a *webApp) view() {
@@ -184,7 +277,6 @@ func (a *webApp) view() {
 		}
 	})
 	ui.Effect(func() {
-		// fetch /api/status once on start
 		if a.status.Peek() != nil {
 			return
 		}
@@ -227,7 +319,7 @@ func (a *webApp) topBar() {
 				s.PaddingX(4),
 			).OnClick(func() { a.router.Push("/") })
 
-			for _, src := range WebSources {
+			for _, src := range webshare.Sources {
 				src := src
 				target := src.Path
 				if target == "" {
@@ -236,7 +328,7 @@ func (a *webApp) topBar() {
 				active := func() bool {
 					p := a.router.Path()
 					if src.Path == "" {
-						return p == "/" || strings.HasPrefix(p, "/levels") || strings.HasPrefix(p, "/skins") || strings.HasPrefix(p, "/backgrounds") || strings.HasPrefix(p, "/effects") || strings.HasPrefix(p, "/particles") || strings.HasPrefix(p, "/engines")
+						return webshare.IsRootItemPath(p)
 					}
 					return p == src.Path || strings.HasPrefix(p, src.Path+"/")
 				}
@@ -259,20 +351,19 @@ func (a *webApp) topBar() {
 }
 
 func (a *webApp) routePage(r *ui.Route) {
-	switch {
-	case r.Match("/"):
+	if r.Match("/") {
 		r.Title(func() string { return "NotGarupa!" })
 		a.homePage(r)
 		return
 	}
-	for _, src := range WebSources {
+	for _, src := range webshare.Sources {
 		src := src
 		if src.Path != "" && r.Match(src.Path) {
 			r.Title(func() string { return a.t().sources[src.Key] })
 			a.sourceHomePage(src, r)
 			return
 		}
-		for _, kind := range ItemKinds {
+		for _, kind := range webshare.ItemKinds {
 			kind := kind
 			base := src.Path + "/" + kind
 			switch {
@@ -395,21 +486,30 @@ func (a *webApp) notFoundPage() {
 	})
 }
 
-func (a *webApp) previewButton(audioURL string) {
+func (a *webApp) previewButton(audioURL string, alignEnd bool) {
 	if audioURL == "" {
 		return
 	}
-	ui.Button(func() string {
-		t := a.t()
-		if a.audio.playingURL.Get() == audioURL {
-			if a.audio.loading.Get() {
-				return t.previewLoading
+	align := s.Start
+	if alignEnd {
+		align = s.End
+	}
+	ui.Column().Style(s.Align(align), s.Gap(2), s.NoShrink(true)).Children(func() {
+		ui.Button(func() string {
+			t := a.t()
+			if a.audio.playingURL.Get() == audioURL {
+				if a.audio.loading.Get() {
+					return t.previewLoading
+				}
+				return t.stopPreview
 			}
-			return t.stopPreview
-		}
-		return t.preview
-	}).OnClick(func() {
-		a.audio.Toggle(audioURL)
+			return t.preview
+		}).OnClick(func() {
+			a.audio.Toggle(audioURL)
+		})
+		ui.Show(func() bool { return a.audio.failedURL.Get() == audioURL }, func() {
+			ui.Text(func() string { return a.t().previewError }).Style(s.FontSize(11), s.TextColor(appPalette.badgeText))
+		})
 	})
 }
 
@@ -420,75 +520,159 @@ func (a *webApp) installBanner() {
 	})
 }
 
+type serverCardOpts struct {
+	bannerHeight float32
+	titleSize    float32
+	titleWeight  s.Weight
+	descSize     float32
+	inGrid       bool
+	browseLabel  func() string
+	showResLabel bool
+}
+
+func (a *webApp) serverCard(c *ui.Context, src webshare.SourceSpec, infoSig *ui.Signal[*coreserver.ServerInfo], opts serverCardOpts) {
+	cardStyle := []s.Attr{
+		s.Background(appPalette.card),
+		s.BorderWidth(1),
+		s.BorderColor(appPalette.border),
+		s.Radius(12),
+		s.Padding(16),
+		s.Gap(10),
+		s.MinWidth(0),
+	}
+	if opts.inGrid {
+		cardStyle = append(cardStyle, s.Grow(1), s.Width(s.Percent(50)))
+	} else {
+		cardStyle = append(cardStyle, s.Width(s.Fill))
+	}
+	ui.Column().Style(cardStyle...).Children(func() {
+		ui.Show(func() bool {
+			info := infoSig.Get()
+			return info != nil && info.Banner != nil && webshare.SrlURL(*info.Banner) != ""
+		}, func() {
+			banner := ui.Untrack(func() string {
+				if info := infoSig.Get(); info != nil && info.Banner != nil {
+					return webshare.ResolveResourceURL(src.Path, webshare.SrlURL(*info.Banner))
+				}
+				return ""
+			})
+			a.bannerBox(banner, opts.bannerHeight, 8)
+		})
+		ui.Text(func() string {
+			if info := infoSig.Get(); info != nil && info.Title != "" {
+				return string(info.Title)
+			}
+			return a.t().sources[src.Key]
+		}).Style(s.FontSize(opts.titleSize), s.FontWeight(opts.titleWeight))
+		ui.Text(func() string {
+			if info := infoSig.Get(); info != nil {
+				return string(info.Description)
+			}
+			return ""
+		}).Style(s.FontSize(opts.descSize), s.TextColor(appPalette.muted))
+
+		if opts.inGrid {
+			ui.Spacer()
+		}
+
+		addrPath := src.Path
+		if addrPath == "" {
+			addrPath = "/"
+		}
+		addr := browserOrigin() + addrPath
+		deep := webshare.DeepLinkURL(browserHost(), addrPath, "")
+		ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.PrimaryButton(func() string { return a.t().addInSonolus }).OnClick(func() {
+				openDeepLink(deep)
+			})
+			ui.Button(func() string {
+				return a.copyButtonLabel("addr:"+src.Key, a.t().copyAddress)
+			}).OnClick(func() {
+				a.copyText(c, "addr:"+src.Key, addr)
+			})
+			ui.Button(opts.browseLabel).OnClick(func() {
+				a.router.Push(src.Path + "/levels/list")
+			})
+		})
+		ui.Row().Style(s.Wrap(true), s.Gap(opts.gapForResources())).Children(func() {
+			if opts.showResLabel {
+				ui.Text(func() string { return a.t().resourcesTitle + ":" }).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+			}
+			for _, kind := range webshare.ItemKinds[1:] {
+				kind := kind
+				ui.Link(func() string { return a.t().kinds[kind] }, "").Style(s.FontSize(12)).OnClick(func() {
+					a.router.Push(src.Path + "/" + kind + "/list")
+				})
+			}
+		})
+	})
+}
+
+func (o serverCardOpts) gapForResources() float32 {
+	if o.showResLabel {
+		return 10
+	}
+	return 6
+}
+
+func (a *webApp) latestLevelsSection(src webshare.SourceSpec, latest *ui.Signal[[]resource.LevelItem], loaded *ui.Signal[bool], errSig *ui.Signal[string], retry func()) {
+	ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+		ui.Text(func() string { return a.t().latestLevels }).Style(s.FontSize(18), s.FontWeight(s.Semibold))
+		ui.Button(func() string { return a.t().viewAll }).OnClick(func() {
+			a.router.Push(src.Path + "/levels/list")
+		})
+	})
+	a.asyncView(loaded, nil, errSig, retry, func() {
+		ui.Show(func() bool { return len(latest.Get()) == 0 }, func() {
+			a.card(func() {
+				ui.Text(func() string { return a.t().noLevels }).Style(s.TextColor(appPalette.muted))
+			})
+		}, func() {
+			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+				ui.For(latest, func(lv resource.LevelItem) string { return lv.Name }, func(lv resource.LevelItem) {
+					a.levelRowCard(src, lv)
+				})
+			})
+		})
+	})
+}
+
 func (a *webApp) homePage(r *ui.Route) {
 	c := ui.Current()
-	infos := make(map[string]*ui.Signal[*coreserver.ServerInfo], len(WebSources))
-	for _, src := range WebSources {
+	infos := make(map[string]*ui.Signal[*coreserver.ServerInfo], len(webshare.Sources))
+	for _, src := range webshare.Sources {
 		infos[src.Key] = ui.NewSignal[*coreserver.ServerInfo](nil)
 	}
 	latest := ui.NewSignalFunc[[]resource.LevelItem](nil, nil)
 	latestLoaded := ui.NewSignal(false)
 	latestErr := ui.NewSignal("")
+	retrySig := ui.NewSignal(0)
 
-	var seq uint64
-	var loadedKey string
-	loadHome := func(locale string) {
-		seq++
-		mySeq := seq
-		for _, src := range WebSources {
-			src := src
-			sig := infos[src.Key]
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				info, err := fetchServerInfo(ctx, src.Path, locale)
-				if err == nil {
-					c.Post(func() {
-						if seq == mySeq {
-							sig.Set(&info)
-						}
-					})
-				}
-			}()
-		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
+	a.bindRouteLoad(r, 15*time.Second, func() (string, func(), func(context.Context, func(func()))) {
+		locale := a.locale.Get()
+		retry := retrySig.Get()
+		return fmt.Sprintf("%s\x00%d", locale, retry), nil, func(ctx context.Context, apply func(func())) {
+			for _, src := range webshare.Sources {
+				src := src
+				sig := infos[src.Key]
+				go func() {
+					if info, err := fetchServerInfo(ctx, src.Path, locale); err == nil {
+						apply(func() { sig.Set(&info) })
+					}
+				}()
+			}
 			info, err := fetchItemInfo(ctx, "", "levels", locale)
-			c.Post(func() {
-				if seq != mySeq {
-					return
-				}
+			apply(func() {
 				if err != nil {
 					latestErr.Set(err.Error())
 					latestLoaded.Set(true)
 					return
 				}
 				latestErr.Set("")
-				var items []resource.LevelItem
-				for _, sec := range info.Sections {
-					for _, raw := range sec.Items {
-						if lv, ok := raw.(resource.LevelItem); ok {
-							items = append(items, lv)
-						}
-					}
-				}
-				latest.Set(items)
+				latest.Set(levelsFromSections(info.Sections))
 				latestLoaded.Set(true)
 			})
-		}()
-	}
-
-	ui.Effect(func() {
-		if !r.Active() {
-			return
 		}
-		locale := a.locale.Get()
-		if locale == loadedKey {
-			return
-		}
-		loadedKey = locale
-		loadHome(locale)
 	})
 
 	a.pageContainer(func() {
@@ -499,92 +683,29 @@ func (a *webApp) homePage(r *ui.Route) {
 		})
 
 		ui.Text(func() string { return a.t().serversTitle }).Style(s.FontSize(18), s.FontWeight(s.Semibold))
-		renderServerCard := func(src SourceSpec, inGrid bool) {
-			infoSig := infos[src.Key]
-			cardStyle := []s.Attr{
-				s.Background(appPalette.card),
-				s.BorderWidth(1),
-				s.BorderColor(appPalette.border),
-				s.Radius(12),
-				s.Padding(16),
-				s.Gap(10),
-				s.MinWidth(0),
-			}
-			if inGrid {
-				cardStyle = append(cardStyle, s.Grow(1), s.Width(s.Percent(50)))
-			} else {
-				cardStyle = append(cardStyle, s.Width(s.Fill))
-			}
-			ui.Column().Style(cardStyle...).Children(func() {
-				ui.Show(func() bool {
-					info := infoSig.Get()
-					return info != nil && info.Banner != nil && srlURL(*info.Banner) != ""
-				}, func() {
-					banner := ui.Untrack(func() string {
-						if info := infoSig.Get(); info != nil && info.Banner != nil {
-							return ResolveResourceURL(src.Path, srlURL(*info.Banner))
-						}
-						return ""
-					})
-					a.bannerBox(banner, 120, 8)
-				})
-				ui.Text(func() string {
-					if info := infoSig.Get(); info != nil && info.Title != "" {
-						return string(info.Title)
-					}
-					return a.t().sources[src.Key]
-				}).Style(s.FontSize(17), s.FontWeight(s.Semibold))
-				ui.Text(func() string {
-					if info := infoSig.Get(); info != nil {
-						return string(info.Description)
-					}
-					return ""
-				}).Style(s.FontSize(13), s.TextColor(appPalette.muted))
-
-				ui.Spacer()
-
-				addr := browserOrigin() + src.Path
-				deep := DeepLinkURL(browserHost(), src.Path)
-				if src.Path == "" {
-					addr = browserOrigin() + "/"
-					deep = DeepLinkURL(browserHost(), "/")
-				}
-				ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-					ui.PrimaryButton(func() string { return a.t().addInSonolus }).OnClick(func() {
-						openDeepLink(deep)
-					})
-					ui.Button(func() string {
-						return a.copyButtonLabel("addr:"+src.Key, a.t().copyAddress)
-					}).OnClick(func() {
-						a.copyText(c, "addr:"+src.Key, addr)
-					})
-					ui.Button(func() string { return a.t().browseLevels }).OnClick(func() {
-						a.router.Push(src.Path + "/levels/list")
-					})
-				})
-				ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-					for _, kind := range ItemKinds[1:] {
-						kind := kind
-						ui.Link(func() string { return a.t().kinds[kind] }, "").Style(s.FontSize(12)).OnClick(func() {
-							a.router.Push(src.Path + "/" + kind + "/list")
-						})
-					}
-				})
+		renderCard := func(src webshare.SourceSpec, inGrid bool) {
+			a.serverCard(c, src, infos[src.Key], serverCardOpts{
+				bannerHeight: 120,
+				titleSize:    17,
+				titleWeight:  s.Semibold,
+				descSize:     13,
+				inGrid:       inGrid,
+				browseLabel:  func() string { return a.t().browseLevels },
 			})
 		}
-		ui.Show(func() bool { return a.narrow() }, func() {
+		ui.Show(a.narrow, func() {
 			ui.Column().Style(s.Gap(14), s.Width(s.Fill)).Children(func() {
-				for _, src := range WebSources {
-					renderServerCard(src, false)
+				for _, src := range webshare.Sources {
+					renderCard(src, false)
 				}
 			})
 		}, func() {
 			ui.Column().Style(s.Gap(14), s.Width(s.Fill)).Children(func() {
-				for i := 0; i < len(WebSources); i += 2 {
+				for i := 0; i < len(webshare.Sources); i += 2 {
 					ui.Row().Style(s.Gap(14), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
-						renderServerCard(WebSources[i], true)
-						if i+1 < len(WebSources) {
-							renderServerCard(WebSources[i+1], true)
+						renderCard(webshare.Sources[i], true)
+						if i+1 < len(webshare.Sources) {
+							renderCard(webshare.Sources[i+1], true)
 						}
 					})
 				}
@@ -592,31 +713,8 @@ func (a *webApp) homePage(r *ui.Route) {
 		})
 
 		a.statusBar()
-
-		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-			ui.Text(func() string { return a.t().latestLevels }).Style(s.FontSize(18), s.FontWeight(s.Semibold))
-			ui.Button(func() string { return a.t().viewAll }).OnClick(func() {
-				a.router.Push("/levels/list")
-			})
-		})
-		ui.Show(func() bool { return !latestLoaded.Get() }, func() {
-			ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
-		}, func() {
-			ui.Show(func() bool { return latestErr.Get() != "" }, func() {
-				ui.Text(func() string { return a.t().loadError + latestErr.Get() }).Style(s.TextColor(appPalette.badgeText))
-			}, func() {
-				ui.Show(func() bool { return len(latest.Get()) == 0 }, func() {
-					a.card(func() {
-						ui.Text(func() string { return a.t().noLevels }).Style(s.TextColor(appPalette.muted))
-					})
-				}, func() {
-					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-						ui.For(latest, func(lv resource.LevelItem) string { return lv.Name }, func(lv resource.LevelItem) {
-							a.levelRowCard(WebSources[0], lv)
-						})
-					})
-				})
-			})
+		a.latestLevelsSection(webshare.Sources[0], latest, latestLoaded, latestErr, func() {
+			retrySig.Set(retrySig.Peek() + 1)
 		})
 	})
 }
@@ -625,27 +723,25 @@ func (a *webApp) statusBar() {
 	ui.Show(func() bool { return a.status.Get() != nil }, func() {
 		a.card(func() {
 			ui.Row().Style(s.Wrap(true), s.Gap(12), s.Align(s.Center)).Children(func() {
+				muted := s.Of(s.FontSize(12), s.TextColor(appPalette.muted))
 				ui.Text(func() string {
-					st := a.status.Get()
-					if st == nil {
-						return ""
+					if st := a.status.Get(); st != nil {
+						return a.t().statusServer + ": " + st.ServerVersion
 					}
-					return a.t().statusServer + ": " + st.ServerVersion
-				}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+					return ""
+				}).Style(muted)
 				ui.Text(func() string {
-					st := a.status.Get()
-					if st == nil {
-						return ""
+					if st := a.status.Get(); st != nil {
+						return a.t().statusSonolus + ": " + st.SonolusVersion
 					}
-					return a.t().statusSonolus + ": " + st.SonolusVersion
-				}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+					return ""
+				}).Style(muted)
 				ui.Text(func() string {
-					st := a.status.Get()
-					if st == nil {
-						return ""
+					if st := a.status.Get(); st != nil {
+						return a.t().statusEngine + ": " + st.EngineVersion
 					}
-					return a.t().statusEngine + ": " + st.EngineVersion
-				}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+					return ""
+				}).Style(muted)
 				ui.Text(func() string {
 					st := a.status.Get()
 					if st == nil {
@@ -661,7 +757,7 @@ func (a *webApp) statusBar() {
 						}
 					}
 					return a.t().statusPacks + ": " + strings.Join(parts, ", ")
-				}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+				}).Style(muted)
 				ui.Text(func() string {
 					st := a.status.Get()
 					if st == nil {
@@ -671,154 +767,62 @@ func (a *webApp) statusBar() {
 						return a.t().statusUploads + ": " + a.t().enabled
 					}
 					return a.t().statusUploads + ": " + a.t().disabled
-				}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+				}).Style(muted)
 			})
 		})
 	})
 }
 
-func (a *webApp) sourceHomePage(src SourceSpec, r *ui.Route) {
+func (a *webApp) sourceHomePage(src webshare.SourceSpec, r *ui.Route) {
 	c := ui.Current()
 	infoSig := ui.NewSignal[*coreserver.ServerInfo](nil)
 	latest := ui.NewSignalFunc[[]resource.LevelItem](nil, nil)
 	loaded := ui.NewSignal(false)
 	errSig := ui.NewSignal("")
+	retrySig := ui.NewSignal(0)
 
-	var seq uint64
-	var loadedKey string
-	ui.Effect(func() {
-		if !r.Active() {
-			return
-		}
+	a.bindRouteLoad(r, 15*time.Second, func() (string, func(), func(context.Context, func(func()))) {
 		locale := a.locale.Get()
-		if locale == loadedKey {
-			return
-		}
-		loadedKey = locale
-		seq++
-		mySeq := seq
-		loaded.Set(false)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			if info, err := fetchServerInfo(ctx, src.Path, locale); err == nil {
-				c.Post(func() {
-					if seq == mySeq {
-						infoSig.Set(&info)
+		retry := retrySig.Get()
+		return fmt.Sprintf("%s\x00%d", locale, retry), func() {
+				loaded.Set(false)
+			}, func(ctx context.Context, apply func(func())) {
+				go func() {
+					if info, err := fetchServerInfo(ctx, src.Path, locale); err == nil {
+						apply(func() { infoSig.Set(&info) })
 					}
+				}()
+				itemInfo, err := fetchItemInfo(ctx, src.Path, "levels", locale)
+				apply(func() {
+					if err != nil {
+						errSig.Set(err.Error())
+						loaded.Set(true)
+						return
+					}
+					errSig.Set("")
+					latest.Set(levelsFromSections(itemInfo.Sections))
+					loaded.Set(true)
 				})
 			}
-		}()
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			itemInfo, err := fetchItemInfo(ctx, src.Path, "levels", locale)
-			c.Post(func() {
-				if seq != mySeq {
-					return
-				}
-				if err != nil {
-					errSig.Set(err.Error())
-					loaded.Set(true)
-					return
-				}
-				errSig.Set("")
-				var items []resource.LevelItem
-				for _, sec := range itemInfo.Sections {
-					for _, raw := range sec.Items {
-						if lv, ok := raw.(resource.LevelItem); ok {
-							items = append(items, lv)
-						}
-					}
-				}
-				latest.Set(items)
-				loaded.Set(true)
-			})
-		}()
 	})
 
 	a.pageContainer(func() {
-		a.card(func() {
-			ui.Show(func() bool {
-				info := infoSig.Get()
-				return info != nil && info.Banner != nil && srlURL(*info.Banner) != ""
-			}, func() {
-				banner := ui.Untrack(func() string {
-					if info := infoSig.Get(); info != nil && info.Banner != nil {
-						return ResolveResourceURL(src.Path, srlURL(*info.Banner))
-					}
-					return ""
-				})
-				a.bannerBox(banner, 160, 8)
-			})
-			ui.Text(func() string {
-				if info := infoSig.Get(); info != nil && info.Title != "" {
-					return string(info.Title)
-				}
-				return a.t().sources[src.Key]
-			}).Style(s.FontSize(22), s.FontWeight(s.Bold))
-			ui.Text(func() string {
-				if info := infoSig.Get(); info != nil {
-					return string(info.Description)
-				}
-				return ""
-			}).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-			addr := browserOrigin() + src.Path
-			deep := DeepLinkURL(browserHost(), src.Path)
-			ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-				ui.PrimaryButton(func() string { return a.t().addInSonolus }).OnClick(func() {
-					openDeepLink(deep)
-				})
-				ui.Button(func() string {
-					return a.copyButtonLabel("addr:"+src.Key, a.t().copyAddress)
-				}).OnClick(func() {
-					a.copyText(c, "addr:"+src.Key, addr)
-				})
-				ui.Button(func() string { return a.t().viewAll }).OnClick(func() {
-					a.router.Push(src.Path + "/levels/list")
-				})
-			})
-			ui.Row().Style(s.Wrap(true), s.Gap(10)).Children(func() {
-				ui.Text(func() string { return a.t().resourcesTitle + ":" }).Style(s.FontSize(12), s.TextColor(appPalette.muted))
-				for _, kind := range ItemKinds[1:] {
-					kind := kind
-					ui.Link(func() string { return a.t().kinds[kind] }, "").Style(s.FontSize(12)).OnClick(func() {
-						a.router.Push(src.Path + "/" + kind + "/list")
-					})
-				}
-			})
+		a.serverCard(c, src, infoSig, serverCardOpts{
+			bannerHeight: 160,
+			titleSize:    22,
+			titleWeight:  s.Bold,
+			descSize:     14,
+			browseLabel:  func() string { return a.t().viewAll },
+			showResLabel: true,
 		})
-
-		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-			ui.Text(func() string { return a.t().latestLevels }).Style(s.FontSize(18), s.FontWeight(s.Semibold))
-			ui.Button(func() string { return a.t().viewAll }).OnClick(func() {
-				a.router.Push(src.Path + "/levels/list")
-			})
-		})
-		ui.Show(func() bool { return !loaded.Get() }, func() {
-			ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
-		}, func() {
-			ui.Show(func() bool { return errSig.Get() != "" }, func() {
-				ui.Text(func() string { return a.t().loadError + errSig.Get() }).Style(s.TextColor(appPalette.badgeText))
-			}, func() {
-				ui.Show(func() bool { return len(latest.Get()) == 0 }, func() {
-					a.card(func() {
-						ui.Text(func() string { return a.t().noLevels }).Style(s.TextColor(appPalette.muted))
-					})
-				}, func() {
-					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-						ui.For(latest, func(lv resource.LevelItem) string { return lv.Name }, func(lv resource.LevelItem) {
-							a.levelRowCard(src, lv)
-						})
-					})
-				})
-			})
+		a.latestLevelsSection(src, latest, loaded, errSig, func() {
+			retrySig.Set(retrySig.Peek() + 1)
 		})
 	})
 }
 
-func (a *webApp) levelRowCard(src SourceSpec, lv resource.LevelItem) {
-	coverURL := ResolveResourceURL(src.Path, srlURL(lv.Cover))
+func (a *webApp) levelRowCard(src webshare.SourceSpec, lv resource.LevelItem) {
+	coverURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(lv.Cover))
 	previewURL := levelPreviewURL(src.Path, lv)
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -851,16 +855,12 @@ func (a *webApp) levelRowCard(src SourceSpec, lv resource.LevelItem) {
 				})
 			}
 		})
-		if previewURL != "" {
-			ui.Box().Style(s.NoShrink(true)).Children(func() {
-				a.previewButton(previewURL)
-			})
-		}
+		a.previewButton(previewURL, true)
 	})
 }
 
-func (a *webApp) resourceRowCard(src SourceSpec, kind string, it resourceSummary) {
-	thumbURL := ResolveResourceURL(src.Path, srlURL(it.Thumbnail))
+func (a *webApp) resourceRowCard(src webshare.SourceSpec, kind string, it webshare.ItemSummary) {
+	thumbURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(it.Thumbnail))
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
@@ -1004,7 +1004,7 @@ func (st *searchState) collectQuery(page int) string {
 		if kw := strings.TrimSpace(st.quickText.Peek()); kw != "" {
 			opts["keywords"] = kw
 		}
-		return BuildListQuery("quick", opts, page)
+		return webshare.BuildListQuery("quick", opts, page)
 	}
 	for _, o := range activeForm.Options {
 		switch opt := o.(type) {
@@ -1019,18 +1019,16 @@ func (st *searchState) collectQuery(page int) string {
 		case coreserver.ServerSliderOption:
 			v := st.sliderSig(opt.Query, opt.Def).Peek()
 			if v != opt.Def {
-				opts[opt.Query] = FormatSliderValue(v, opt.Step)
+				opts[opt.Query] = webshare.FormatSliderValue(v, opt.Step)
 			}
 		}
 	}
-	return BuildListQuery(activeForm.Type, opts, page)
+	return webshare.BuildListQuery(activeForm.Type, opts, page)
 }
 
 func (a *webApp) renderSearchForm(st *searchState, onSubmit func(string), onReset func()) {
 	a.card(func() {
-		schemaList := func() []int {
-			return []int{st.schemaVer.Get()}
-		}
+		schemaList := func() []int { return []int{st.schemaVer.Get()} }
 		ui.For(schemaList, func(v int) int { return v }, func(_ int) {
 			forms := st.forms.Peek()
 			if len(forms) == 0 {
@@ -1108,7 +1106,7 @@ func (a *webApp) renderSearchForm(st *searchState, onSubmit func(string), onRese
 							ui.Row().Style(s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
 								ui.Text(string(opt.Name)).Style(s.FontSize(12), s.TextColor(appPalette.muted))
 								ui.Text(func() string {
-									return FormatSliderValue(sig.Get(), step) + unit
+									return webshare.FormatSliderValue(sig.Get(), step) + unit
 								}).Style(s.FontSize(12), s.FontWeight(s.Semibold))
 							})
 							if hi > lo {
@@ -1132,151 +1130,147 @@ func (a *webApp) renderSearchForm(st *searchState, onSubmit func(string), onRese
 	})
 }
 
-func (a *webApp) levelListPage(src SourceSpec, r *ui.Route, isInfo bool) {
-	c := ui.Current()
+type listPageConfig[T any] struct {
+	extractInfo func([]coreserver.ServerItemSection) []T
+	fetchList   func(ctx context.Context, rawQ, locale string) (listResult[T], error)
+	keyOf       func(T) string
+	renderRow   func(T)
+	emptyText   func() string
+	showAddBtn  bool
+}
+
+func itemListPage[T any](a *webApp, src webshare.SourceSpec, kind string, r *ui.Route, isInfo bool, cfg listPageConfig[T]) {
 	ss := newSearchState()
-	itemsSig := ui.NewSignalFunc[[]resource.LevelItem](nil, nil)
+	itemsSig := ui.NewSignalFunc[[]T](nil, nil)
 	pageCountSig := ui.NewSignal(0)
 	curPageSig := ui.NewSignal(0)
 	loaded := ui.NewSignal(false)
 	errSig := ui.NewSignal("")
 	retrySig := ui.NewSignal(0)
 
-	baseListPath := src.Path + "/levels/list"
-	var seq uint64
-	var loadedKey string
-	ui.Effect(func() {
-		if !r.Active() {
-			return
+	baseListPath := src.Path + "/" + kind + "/list"
+	pushQuery := func(q string) {
+		if q == "" {
+			a.router.Push(baseListPath)
+		} else {
+			a.router.Push(baseListPath + "?" + q)
 		}
-		loc := r.Location()
+	}
+
+	a.bindRouteLoad(r, 20*time.Second, func() (string, func(), func(context.Context, func(func()))) {
 		locale := a.locale.Get()
+		rawQ := webshare.RawQueryOf(r.Location())
 		retry := retrySig.Get()
-		rawQ := RawQueryOf(loc)
-		key := fmt.Sprintf("%s\x00%s\x00%d", locale, rawQ, retry)
-		if key == loadedKey {
-			return
-		}
-		loadedKey = key
-		formType, opts, page := ParseListQuery(rawQ)
-		curPageSig.Set(page)
-		seq++
-		mySeq := seq
-		loaded.Set(false)
-		errSig.Set("")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if isInfo && rawQ == "" {
-				info, err := fetchItemInfo(ctx, src.Path, "levels", locale)
-				c.Post(func() {
-					if seq != mySeq {
-						return
-					}
+		formType, opts, page := webshare.ParseListQuery(rawQ)
+		return fmt.Sprintf("%s\x00%s\x00%d", locale, rawQ, retry), func() {
+				curPageSig.Set(page)
+				loaded.Set(false)
+				errSig.Set("")
+			}, func(ctx context.Context, apply func(func())) {
+				if isInfo && rawQ == "" {
+					info, err := fetchItemInfo(ctx, src.Path, kind, locale)
+					apply(func() {
+						if err != nil {
+							errSig.Set(err.Error())
+							loaded.Set(true)
+							return
+						}
+						itemsSig.Set(cfg.extractInfo(info.Sections))
+						pageCountSig.Set(1)
+						ss.syncFrom(info.Searches, formType, opts)
+						loaded.Set(true)
+					})
+					return
+				}
+				res, err := cfg.fetchList(ctx, rawQ, locale)
+				apply(func() {
 					if err != nil {
 						errSig.Set(err.Error())
 						loaded.Set(true)
 						return
 					}
-					var items []resource.LevelItem
-					for _, sec := range info.Sections {
-						for _, raw := range sec.Items {
-							if lv, ok := raw.(resource.LevelItem); ok {
-								items = append(items, lv)
-							}
-						}
-					}
-					itemsSig.Set(items)
-					pageCountSig.Set(1)
-					ss.syncFrom(info.Searches, formType, opts)
+					itemsSig.Set(res.Items)
+					pageCountSig.Set(res.PageCount)
+					ss.syncFrom(res.Searches, formType, opts)
 					loaded.Set(true)
 				})
-				return
 			}
-			res, err := fetchLevelList(ctx, src.Path, rawQ, locale)
-			c.Post(func() {
-				if seq != mySeq {
-					return
-				}
-				if err != nil {
-					errSig.Set(err.Error())
-					loaded.Set(true)
-					return
-				}
-				itemsSig.Set(res.Items)
-				pageCountSig.Set(res.PageCount)
-				ss.syncFrom(res.Searches, formType, opts)
-				loaded.Set(true)
-			})
-		}()
 	})
 
 	a.pageContainer(func() {
 		ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			ui.Text(func() string {
-				return a.t().sources[src.Key] + " · " + a.t().kinds["levels"]
+				return a.t().sources[src.Key] + " · " + a.t().kinds[kind]
 			}).Style(s.FontSize(22), s.FontWeight(s.Bold))
-			ui.Button(func() string { return a.t().addInSonolus }).OnClick(func() {
-				target := src.Path
-				if target == "" {
-					target = "/"
-				}
-				openDeepLink(DeepLinkURL(browserHost(), target))
-			})
-		})
-
-		a.renderSearchForm(ss, func(q string) {
-			if q == "" {
-				a.router.Push(baseListPath)
-			} else {
-				a.router.Push(baseListPath + "?" + q)
+			if cfg.showAddBtn {
+				ui.Button(func() string { return a.t().addInSonolus }).OnClick(func() {
+					target := src.Path
+					if target == "" {
+						target = "/"
+					}
+					openDeepLink(webshare.DeepLinkURL(browserHost(), target, ""))
+				})
 			}
-		}, func() {
-			a.router.Push(baseListPath)
 		})
 
-		ui.Show(func() bool { return !loaded.Get() }, func() {
-			ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
-		}, func() {
-			ui.Show(func() bool { return errSig.Get() != "" }, func() {
+		a.renderSearchForm(ss, pushQuery, func() { pushQuery("") })
+
+		a.asyncView(loaded, nil, errSig, func() { retrySig.Set(retrySig.Peek() + 1) }, func() {
+			ui.Show(func() bool { return len(itemsSig.Get()) == 0 }, func() {
 				a.card(func() {
-					ui.Text(func() string { return a.t().loadError + errSig.Get() }).Style(s.TextColor(appPalette.badgeText))
-					ui.Row().Children(func() {
-						ui.Button(func() string { return a.t().retry }).OnClick(func() {
-							retrySig.Set(retrySig.Peek() + 1)
-						})
-					})
+					ui.Text(cfg.emptyText).Style(s.TextColor(appPalette.muted))
 				})
 			}, func() {
-				ui.Show(func() bool { return len(itemsSig.Get()) == 0 }, func() {
-					a.card(func() {
-						ui.Text(func() string {
-							if src.Path == "" {
-								return a.t().noLevels
-							}
-							return a.t().noItems
-						}).Style(s.TextColor(appPalette.muted))
-					})
-				}, func() {
-					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-						ui.For(itemsSig, func(lv resource.LevelItem) string { return lv.Name }, func(lv resource.LevelItem) {
-							a.levelRowCard(src, lv)
-						})
-					})
+				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+					ui.For(itemsSig, cfg.keyOf, cfg.renderRow)
 				})
 			})
 		})
 
 		a.paginationBar(curPageSig, pageCountSig, func(nextPage int) {
-			rawQ := RawQueryOf(r.Location())
-			ft, opts, _ := ParseListQuery(rawQ)
-			q := BuildListQuery(ft, opts, nextPage)
-			if q == "" {
-				a.router.Push(baseListPath)
-			} else {
-				a.router.Push(baseListPath + "?" + q)
-			}
+			ft, opts, _ := webshare.ParseListQuery(webshare.RawQueryOf(r.Location()))
+			pushQuery(webshare.BuildListQuery(ft, opts, nextPage))
 		})
+	})
+}
+
+func (a *webApp) levelListPage(src webshare.SourceSpec, r *ui.Route, isInfo bool) {
+	itemListPage(a, src, "levels", r, isInfo, listPageConfig[resource.LevelItem]{
+		extractInfo: levelsFromSections,
+		fetchList: func(ctx context.Context, rawQ, locale string) (listResult[resource.LevelItem], error) {
+			return fetchLevelList(ctx, src.Path, rawQ, locale)
+		},
+		keyOf:     func(lv resource.LevelItem) string { return lv.Name },
+		renderRow: func(lv resource.LevelItem) { a.levelRowCard(src, lv) },
+		emptyText: func() string {
+			if src.Path == "" {
+				return a.t().noLevels
+			}
+			return a.t().noItems
+		},
+		showAddBtn: true,
+	})
+}
+
+func (a *webApp) resourceListPage(src webshare.SourceSpec, kind string, r *ui.Route, isInfo bool) {
+	itemListPage(a, src, kind, r, isInfo, listPageConfig[webshare.ItemSummary]{
+		extractInfo: func(sections []coreserver.ServerItemSection) []webshare.ItemSummary {
+			var items []webshare.ItemSummary
+			for _, sec := range sections {
+				for _, raw := range sec.Items {
+					if sum, err := webshare.SummarizeItem(raw); err == nil {
+						items = append(items, sum)
+					}
+				}
+			}
+			return items
+		},
+		fetchList: func(ctx context.Context, rawQ, locale string) (listResult[webshare.ItemSummary], error) {
+			return fetchResourceList(ctx, src.Path, kind, rawQ, locale)
+		},
+		keyOf:     func(it webshare.ItemSummary) string { return it.Name },
+		renderRow: func(it webshare.ItemSummary) { a.resourceRowCard(src, kind, it) },
+		emptyText: func() string { return a.t().noItems },
 	})
 }
 
@@ -1300,7 +1294,7 @@ func (a *webApp) paginationBar(curPage, pageCount *ui.Signal[int], goPage func(i
 	})
 }
 
-func (a *webApp) levelDetailPage(src SourceSpec, name string, r *ui.Route) {
+func (a *webApp) levelDetailPage(src webshare.SourceSpec, name string, r *ui.Route) {
 	c := ui.Current()
 	detailSig := ui.NewSignal[*coreserver.ServerItemDetails[resource.LevelItem]](nil)
 	loaded := ui.NewSignal(false)
@@ -1315,186 +1309,19 @@ func (a *webApp) levelDetailPage(src SourceSpec, name string, r *ui.Route) {
 		return name + " · " + a.t().sources[src.Key]
 	})
 
-	var seq uint64
-	var loadedKey string
-	ui.Effect(func() {
-		if !r.Active() {
-			return
-		}
+	a.bindRouteLoad(r, 20*time.Second, func() (string, func(), func(context.Context, func(func()))) {
 		locale := a.locale.Get()
 		retry := retrySig.Get()
-		key := fmt.Sprintf("%s\x00%d", locale, retry)
-		if key == loadedKey {
-			return
-		}
-		loadedKey = key
-		seq++
-		mySeq := seq
-		loaded.Set(false)
-		notFound.Set(false)
-		errSig.Set("")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			d, err := fetchLevelDetails(ctx, src.Path, name, locale)
-			c.Post(func() {
-				if seq != mySeq {
-					return
-				}
-				if errors.Is(err, errHTTPNotFound) {
-					notFound.Set(true)
-					loaded.Set(true)
-					return
-				}
-				if err != nil {
-					errSig.Set(err.Error())
-					loaded.Set(true)
-					return
-				}
-				detailSig.Set(&d)
-				loaded.Set(true)
-			})
-		}()
-	})
-
-	path := src.Path + "/levels/" + name
-	deep := DeepLinkURL(browserHost(), path)
-	share := browserOrigin() + path
-
-	a.pageContainer(func() {
-		ui.Show(func() bool { return !loaded.Get() }, func() {
-			ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
-		}, func() {
-			ui.Show(func() bool { return notFound.Get() }, func() {
-				a.card(func() {
-					ui.Text("404").Style(s.FontSize(28), s.FontWeight(s.Bold))
-					ui.Text(func() string { return a.t().notFound }).Style(s.TextColor(appPalette.muted))
-					ui.Row().Children(func() {
-						ui.PrimaryButton(func() string { return a.t().backHome }).OnClick(func() { a.router.Push("/") })
-					})
-				})
-			}, func() {
-				ui.Show(func() bool { return errSig.Get() != "" }, func() {
-					a.card(func() {
-						ui.Text(func() string { return a.t().loadError + errSig.Get() }).Style(s.TextColor(appPalette.badgeText))
-						ui.Row().Children(func() {
-							ui.Button(func() string { return a.t().retry }).OnClick(func() {
-								retrySig.Set(retrySig.Peek() + 1)
-							})
-						})
-					})
-				}, func() {
-					d := detailSig.Peek()
-					if d == nil {
-						return
-					}
-					lv := d.Item
-					coverURL := ResolveResourceURL(src.Path, srlURL(lv.Cover))
-					previewURL := levelPreviewURL(src.Path, lv)
-
-					a.card(func() {
-						ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Start)).Children(func() {
-							a.imageBox(coverURL, 200, 200, 12, ui.Cover)
-							ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(10)).Children(func() {
-								ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-									a.badge(fmt.Sprintf("%s %g", a.t().rating, lv.Rating))
-									ui.Text(a.t().sources[src.Key]).Style(s.FontSize(12), s.TextColor(appPalette.muted))
-								})
-								ui.Text(string(lv.Title)).Style(s.FontSize(24), s.FontWeight(s.Bold))
-								ui.Text(func() string { return a.t().artists + ": " + string(lv.Artists) }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-								ui.Text(func() string { return a.t().author + ": " + lv.Author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-								if len(lv.Tags) > 0 {
-									ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-										for _, tag := range lv.Tags {
-											if tag.Title != "" {
-												a.mutedTag(string(tag.Title))
-											}
-										}
-									})
-								}
-								ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4)).Children(func() {
-									ui.PrimaryButton(func() string { return a.t().openInSonolus }).OnClick(func() {
-										openDeepLink(deep)
-									})
-									a.previewButton(previewURL)
-									ui.Button(func() string {
-										return a.copyButtonLabel("share:"+path, a.t().copyLink)
-									}).OnClick(func() {
-										a.copyText(c, "share:"+path, share)
-									})
-								})
-								ui.Show(func() bool { return a.audio.failed.Get() }, func() {
-									ui.Text(func() string { return a.t().previewError }).Style(s.FontSize(12), s.TextColor(appPalette.badgeText))
-								})
-								a.installBanner()
-							})
-						})
-						if d.Description != "" {
-							ui.Divider()
-							ui.Text(func() string { return a.t().description }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-							ui.Text(string(d.Description)).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-						}
-					})
-
-					for _, sec := range d.Sections {
-						if len(sec.Items) == 0 {
-							continue
-						}
-						secTitle := string(sec.Title)
-						ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-							ui.Text(secTitle).Style(s.FontSize(18), s.FontWeight(s.Semibold))
-							for _, raw := range sec.Items {
-								if other, ok := raw.(resource.LevelItem); ok {
-									a.levelRowCard(src, other)
-								}
-							}
-						})
-					}
-				})
-			})
-		})
-	})
-}
-
-func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isInfo bool) {
-	c := ui.Current()
-	ss := newSearchState()
-	itemsSig := ui.NewSignalFunc[[]resourceSummary](nil, nil)
-	pageCountSig := ui.NewSignal(0)
-	curPageSig := ui.NewSignal(0)
-	loaded := ui.NewSignal(false)
-	errSig := ui.NewSignal("")
-	retrySig := ui.NewSignal(0)
-
-	baseListPath := src.Path + "/" + kind + "/list"
-	var seq uint64
-	var loadedKey string
-	ui.Effect(func() {
-		if !r.Active() {
-			return
-		}
-		loc := r.Location()
-		locale := a.locale.Get()
-		retry := retrySig.Get()
-		rawQ := RawQueryOf(loc)
-		key := fmt.Sprintf("%s\x00%s\x00%d", locale, rawQ, retry)
-		if key == loadedKey {
-			return
-		}
-		loadedKey = key
-		formType, opts, page := ParseListQuery(rawQ)
-		curPageSig.Set(page)
-		seq++
-		mySeq := seq
-		loaded.Set(false)
-		errSig.Set("")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if isInfo && rawQ == "" {
-				info, err := fetchItemInfo(ctx, src.Path, kind, locale)
-				c.Post(func() {
-					if seq != mySeq {
+		return fmt.Sprintf("%s\x00%d", locale, retry), func() {
+				loaded.Set(false)
+				notFound.Set(false)
+				errSig.Set("")
+			}, func(ctx context.Context, apply func(func())) {
+				d, err := fetchLevelDetails(ctx, src.Path, name, locale)
+				apply(func() {
+					if errors.Is(err, errHTTPNotFound) {
+						notFound.Set(true)
+						loaded.Set(true)
 						return
 					}
 					if err != nil {
@@ -1502,95 +1329,86 @@ func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isIn
 						loaded.Set(true)
 						return
 					}
-					var items []resourceSummary
-					for _, sec := range info.Sections {
-						for _, raw := range sec.Items {
-							if sum, err := summarizeResource(raw); err == nil {
-								items = append(items, sum)
-							}
-						}
-					}
-					itemsSig.Set(items)
-					pageCountSig.Set(1)
-					ss.syncFrom(info.Searches, formType, opts)
+					detailSig.Set(&d)
 					loaded.Set(true)
 				})
-				return
 			}
-			res, err := fetchResourceList(ctx, src.Path, kind, rawQ, locale)
-			c.Post(func() {
-				if seq != mySeq {
-					return
-				}
-				if err != nil {
-					errSig.Set(err.Error())
-					loaded.Set(true)
-					return
-				}
-				itemsSig.Set(res.Items)
-				pageCountSig.Set(res.PageCount)
-				ss.syncFrom(res.Searches, formType, opts)
-				loaded.Set(true)
-			})
-		}()
 	})
 
+	path := src.Path + "/levels/" + name
+	deep := webshare.DeepLinkURL(browserHost(), path, "")
+	share := browserOrigin() + path
+
 	a.pageContainer(func() {
-		ui.Text(func() string {
-			return a.t().sources[src.Key] + " · " + a.t().kinds[kind]
-		}).Style(s.FontSize(22), s.FontWeight(s.Bold))
-
-		a.renderSearchForm(ss, func(q string) {
-			if q == "" {
-				a.router.Push(baseListPath)
-			} else {
-				a.router.Push(baseListPath + "?" + q)
+		a.asyncView(loaded, notFound, errSig, func() { retrySig.Set(retrySig.Peek() + 1) }, func() {
+			d := detailSig.Peek()
+			if d == nil {
+				return
 			}
-		}, func() {
-			a.router.Push(baseListPath)
-		})
+			lv := d.Item
+			coverURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(lv.Cover))
+			previewURL := levelPreviewURL(src.Path, lv)
 
-		ui.Show(func() bool { return !loaded.Get() }, func() {
-			ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
-		}, func() {
-			ui.Show(func() bool { return errSig.Get() != "" }, func() {
-				a.card(func() {
-					ui.Text(func() string { return a.t().loadError + errSig.Get() }).Style(s.TextColor(appPalette.badgeText))
-					ui.Row().Children(func() {
-						ui.Button(func() string { return a.t().retry }).OnClick(func() {
-							retrySig.Set(retrySig.Peek() + 1)
+			a.card(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Start)).Children(func() {
+					a.imageBox(coverURL, 200, 200, 12, ui.Cover)
+					ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(10)).Children(func() {
+						ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+							a.badge(fmt.Sprintf("%s %g", a.t().rating, lv.Rating))
+							ui.Text(a.t().sources[src.Key]).Style(s.FontSize(12), s.TextColor(appPalette.muted))
 						})
+						ui.Text(string(lv.Title)).Style(s.FontSize(24), s.FontWeight(s.Bold))
+						ui.Text(func() string { return a.t().artists + ": " + string(lv.Artists) }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+						ui.Text(func() string { return a.t().author + ": " + lv.Author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+						if len(lv.Tags) > 0 {
+							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+								for _, tag := range lv.Tags {
+									if tag.Title != "" {
+										a.mutedTag(string(tag.Title))
+									}
+								}
+							})
+						}
+						ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4), s.Align(s.Start)).Children(func() {
+							ui.PrimaryButton(func() string { return a.t().openInSonolus }).OnClick(func() {
+								openDeepLink(deep)
+							})
+							a.previewButton(previewURL, false)
+							ui.Button(func() string {
+								return a.copyButtonLabel("share:"+path, a.t().copyLink)
+							}).OnClick(func() {
+								a.copyText(c, "share:"+path, share)
+							})
+						})
+						a.installBanner()
 					})
 				})
-			}, func() {
-				ui.Show(func() bool { return len(itemsSig.Get()) == 0 }, func() {
-					a.card(func() {
-						ui.Text(func() string { return a.t().noItems }).Style(s.TextColor(appPalette.muted))
-					})
-				}, func() {
-					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-						ui.For(itemsSig, func(it resourceSummary) string { return it.Name }, func(it resourceSummary) {
-							a.resourceRowCard(src, kind, it)
-						})
-					})
-				})
+				if d.Description != "" {
+					ui.Divider()
+					ui.Text(func() string { return a.t().description }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+					ui.Text(string(d.Description)).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+				}
 			})
-		})
 
-		a.paginationBar(curPageSig, pageCountSig, func(nextPage int) {
-			rawQ := RawQueryOf(r.Location())
-			ft, opts, _ := ParseListQuery(rawQ)
-			q := BuildListQuery(ft, opts, nextPage)
-			if q == "" {
-				a.router.Push(baseListPath)
-			} else {
-				a.router.Push(baseListPath + "?" + q)
+			for _, sec := range d.Sections {
+				if len(sec.Items) == 0 {
+					continue
+				}
+				secTitle := string(sec.Title)
+				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+					ui.Text(secTitle).Style(s.FontSize(18), s.FontWeight(s.Semibold))
+					for _, raw := range sec.Items {
+						if other, ok := raw.(resource.LevelItem); ok {
+							a.levelRowCard(src, other)
+						}
+					}
+				})
 			}
 		})
 	})
 }
 
-func (a *webApp) resourceDetailPage(src SourceSpec, kind, name string, r *ui.Route) {
+func (a *webApp) resourceDetailPage(src webshare.SourceSpec, kind, name string, r *ui.Route) {
 	c := ui.Current()
 	detailSig := ui.NewSignal[*resourceDetailsResult](nil)
 	loaded := ui.NewSignal(false)
@@ -1605,124 +1423,85 @@ func (a *webApp) resourceDetailPage(src SourceSpec, kind, name string, r *ui.Rou
 		return name + " · " + a.t().sources[src.Key]
 	})
 
-	var seq uint64
-	var loadedKey string
-	ui.Effect(func() {
-		if !r.Active() {
-			return
-		}
+	a.bindRouteLoad(r, 20*time.Second, func() (string, func(), func(context.Context, func(func()))) {
 		locale := a.locale.Get()
 		retry := retrySig.Get()
-		key := fmt.Sprintf("%s\x00%d", locale, retry)
-		if key == loadedKey {
-			return
-		}
-		loadedKey = key
-		seq++
-		mySeq := seq
-		loaded.Set(false)
-		notFound.Set(false)
-		errSig.Set("")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			d, err := fetchResourceDetails(ctx, src.Path, kind, name, locale)
-			c.Post(func() {
-				if seq != mySeq {
-					return
-				}
-				if errors.Is(err, errHTTPNotFound) {
-					notFound.Set(true)
+		return fmt.Sprintf("%s\x00%d", locale, retry), func() {
+				loaded.Set(false)
+				notFound.Set(false)
+				errSig.Set("")
+			}, func(ctx context.Context, apply func(func())) {
+				d, err := fetchResourceDetails(ctx, src.Path, kind, name, locale)
+				apply(func() {
+					if errors.Is(err, errHTTPNotFound) {
+						notFound.Set(true)
+						loaded.Set(true)
+						return
+					}
+					if err != nil {
+						errSig.Set(err.Error())
+						loaded.Set(true)
+						return
+					}
+					detailSig.Set(&d)
 					loaded.Set(true)
-					return
-				}
-				if err != nil {
-					errSig.Set(err.Error())
-					loaded.Set(true)
-					return
-				}
-				detailSig.Set(&d)
-				loaded.Set(true)
-			})
-		}()
+				})
+			}
 	})
 
 	path := src.Path + "/" + kind + "/" + name
-	deep := DeepLinkURL(browserHost(), path)
+	deep := webshare.DeepLinkURL(browserHost(), path, "")
 	share := browserOrigin() + path
 
 	a.pageContainer(func() {
-		ui.Show(func() bool { return !loaded.Get() }, func() {
-			ui.Text(func() string { return a.t().loading }).Style(s.TextColor(appPalette.muted))
-		}, func() {
-			ui.Show(func() bool { return notFound.Get() }, func() {
-				a.card(func() {
-					ui.Text("404").Style(s.FontSize(28), s.FontWeight(s.Bold))
-					ui.Text(func() string { return a.t().notFound }).Style(s.TextColor(appPalette.muted))
-					ui.Row().Children(func() {
-						ui.PrimaryButton(func() string { return a.t().backHome }).OnClick(func() { a.router.Push("/") })
-					})
-				})
-			}, func() {
-				ui.Show(func() bool { return errSig.Get() != "" }, func() {
-					a.card(func() {
-						ui.Text(func() string { return a.t().loadError + errSig.Get() }).Style(s.TextColor(appPalette.badgeText))
-						ui.Row().Children(func() {
-							ui.Button(func() string { return a.t().retry }).OnClick(func() {
-								retrySig.Set(retrySig.Peek() + 1)
-							})
-						})
-					})
-				}, func() {
-					d := detailSig.Peek()
-					if d == nil {
-						return
-					}
-					it := d.Item
-					thumbURL := ResolveResourceURL(src.Path, srlURL(it.Thumbnail))
-					a.card(func() {
-						ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Start)).Children(func() {
-							a.imageBox(thumbURL, 160, 160, 12, ui.Cover)
-							ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(10)).Children(func() {
-								ui.Text(func() string {
-									return a.t().sources[src.Key] + " · " + a.t().kinds[kind]
-								}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
-								ui.Text(it.Title).Style(s.FontSize(24), s.FontWeight(s.Bold))
-								if it.Subtitle != "" {
-									ui.Text(it.Subtitle).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-								}
-								if it.Author != "" {
-									ui.Text(func() string { return a.t().author + ": " + it.Author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-								}
-								if len(it.Tags) > 0 {
-									ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-										for _, tag := range it.Tags {
-											if tag.Title != "" {
-												a.mutedTag(string(tag.Title))
-											}
-										}
-									})
-								}
-								ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4)).Children(func() {
-									ui.PrimaryButton(func() string { return a.t().openInSonolus }).OnClick(func() {
-										openDeepLink(deep)
-									})
-									ui.Button(func() string {
-										return a.copyButtonLabel("share:"+path, a.t().copyLink)
-									}).OnClick(func() {
-										a.copyText(c, "share:"+path, share)
-									})
-								})
-								a.installBanner()
-							})
-						})
-						if d.Description != "" {
-							ui.Divider()
-							ui.Text(func() string { return a.t().description }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-							ui.Text(d.Description).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+		a.asyncView(loaded, notFound, errSig, func() { retrySig.Set(retrySig.Peek() + 1) }, func() {
+			d := detailSig.Peek()
+			if d == nil {
+				return
+			}
+			it := d.Item
+			thumbURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(it.Thumbnail))
+			a.card(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Start)).Children(func() {
+					a.imageBox(thumbURL, 160, 160, 12, ui.Cover)
+					ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(10)).Children(func() {
+						ui.Text(func() string {
+							return a.t().sources[src.Key] + " · " + a.t().kinds[kind]
+						}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+						ui.Text(it.Title).Style(s.FontSize(24), s.FontWeight(s.Bold))
+						if it.Subtitle != "" {
+							ui.Text(it.Subtitle).Style(s.FontSize(14), s.TextColor(appPalette.muted))
 						}
+						if it.Author != "" {
+							ui.Text(func() string { return a.t().author + ": " + it.Author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+						}
+						if len(it.Tags) > 0 {
+							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+								for _, tag := range it.Tags {
+									if tag.Title != "" {
+										a.mutedTag(string(tag.Title))
+									}
+								}
+							})
+						}
+						ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4)).Children(func() {
+							ui.PrimaryButton(func() string { return a.t().openInSonolus }).OnClick(func() {
+								openDeepLink(deep)
+							})
+							ui.Button(func() string {
+								return a.copyButtonLabel("share:"+path, a.t().copyLink)
+							}).OnClick(func() {
+								a.copyText(c, "share:"+path, share)
+							})
+						})
+						a.installBanner()
 					})
 				})
+				if d.Description != "" {
+					ui.Divider()
+					ui.Text(func() string { return a.t().description }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+					ui.Text(d.Description).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+				}
 			})
 		})
 	})

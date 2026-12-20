@@ -19,10 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WindowsSov8forUs/sonolus-core-go/core"
-	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	coreserver "github.com/WindowsSov8forUs/sonolus-core-go/core/server"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/db"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/internal/webshare"
 )
 
 //go:embed webdist/app.wasm.gz
@@ -33,8 +32,6 @@ var embeddedWasmExec []byte
 
 const shellFetchTimeout = 3 * time.Second
 
-var itemKinds = []string{"levels", "skins", "backgrounds", "effects", "particles", "engines"}
-
 var (
 	wasmURL   = "/_web/app." + sha256Hex12(embeddedWasmGZ) + ".wasm"
 	loaderURL = "/_web/wasm_exec." + sha256Hex12(embeddedWasmExec) + ".js"
@@ -43,20 +40,6 @@ var (
 func sha256Hex12(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:6])
-}
-
-type statusSource struct {
-	Key  string `json:"key"`
-	Path string `json:"path"`
-}
-
-type statusResponse struct {
-	ServerVersion  string            `json:"serverVersion"`
-	SonolusVersion string            `json:"sonolusVersion"`
-	EngineVersion  string            `json:"engineVersion"`
-	Packs          map[string]string `json:"packs"`
-	UploadsEnabled bool              `json:"uploadsEnabled"`
-	Sources        []statusSource    `json:"sources"`
 }
 
 type shellData struct {
@@ -155,46 +138,37 @@ func registerWebRoutes(mux *http.ServeMux, s *site, u *uploads, sonolusVersion s
 		serveStatus(w, s, u, sonolusVersion)
 	})
 
-	rootSource := findSource("notgarupa")
+	rootSource := webshare.Sources[0]
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		serveShell(w, r, s, u, rootSource, "", "")
 	})
-	for _, src := range levelSources {
+	for _, src := range webshare.Sources {
 		src := src
-		if src.path != "" {
-			mux.HandleFunc("GET "+src.path, func(w http.ResponseWriter, r *http.Request) {
+		if src.Path != "" {
+			mux.HandleFunc("GET "+src.Path, func(w http.ResponseWriter, r *http.Request) {
 				serveShell(w, r, s, u, src, "", "")
 			})
-			mux.HandleFunc("GET "+src.path+"/{$}", func(w http.ResponseWriter, r *http.Request) {
-				target := src.path
+			mux.HandleFunc("GET "+src.Path+"/{$}", func(w http.ResponseWriter, r *http.Request) {
+				target := src.Path
 				if r.URL.RawQuery != "" {
 					target += "?" + r.URL.RawQuery
 				}
 				http.Redirect(w, r, target, http.StatusPermanentRedirect)
 			})
 		}
-		for _, kind := range itemKinds {
+		for _, kind := range webshare.ItemKinds {
 			kind := kind
-			mux.HandleFunc("GET "+src.path+"/"+kind+"/info", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET "+src.Path+"/"+kind+"/info", func(w http.ResponseWriter, r *http.Request) {
 				serveShell(w, r, s, u, src, kind, "")
 			})
-			mux.HandleFunc("GET "+src.path+"/"+kind+"/list", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET "+src.Path+"/"+kind+"/list", func(w http.ResponseWriter, r *http.Request) {
 				serveShell(w, r, s, u, src, kind, "")
 			})
-			mux.HandleFunc("GET "+src.path+"/"+kind+"/{name}", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET "+src.Path+"/"+kind+"/{name}", func(w http.ResponseWriter, r *http.Request) {
 				serveShell(w, r, s, u, src, kind, r.PathValue("name"))
 			})
 		}
 	}
-}
-
-func findSource(key string) levelSource {
-	for _, src := range levelSources {
-		if src.key == key {
-			return src
-		}
-	}
-	return levelSource{key: key, title: localized("NotGarupa!", "NotGarupa!", "NotGarupa!", "NotGarupa!")}
 }
 
 func serveWasm(w http.ResponseWriter, r *http.Request) {
@@ -258,13 +232,13 @@ func serveStatus(w http.ResponseWriter, s *site, u *uploads, sonolusVersion stri
 			packs[k] = v
 		}
 	}
-	sources := make([]statusSource, len(levelSources))
-	for i, src := range levelSources {
-		sources[i] = statusSource{Key: src.key, Path: src.path}
+	sources := make([]webshare.StatusSource, len(webshare.Sources))
+	for i, src := range webshare.Sources {
+		sources[i] = webshare.StatusSource{Key: src.Key, Path: src.Path}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	json.NewEncoder(w).Encode(statusResponse{
+	json.NewEncoder(w).Encode(webshare.StatusResponse{
 		ServerVersion:  buildVersion,
 		SonolusVersion: sonolusVersion,
 		EngineVersion:  engineVersion,
@@ -272,30 +246,6 @@ func serveStatus(w http.ResponseWriter, s *site, u *uploads, sonolusVersion stri
 		UploadsEnabled: u.enabled(),
 		Sources:        sources,
 	})
-}
-
-func srlURL(s core.Srl) string {
-	if s.URL == nil {
-		return ""
-	}
-	v, ok := s.URL.Value()
-	if !ok {
-		return ""
-	}
-	return v
-}
-
-func resolveResourceURL(sourcePath, rawURL string) string {
-	if rawURL == "" {
-		return ""
-	}
-	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
-		return rawURL
-	}
-	if strings.HasPrefix(rawURL, "/") {
-		return sourcePath + rawURL
-	}
-	return sourcePath + "/" + rawURL
 }
 
 func shellScheme(r *http.Request) string {
@@ -310,70 +260,6 @@ func shellScheme(r *http.Request) string {
 		return "https"
 	}
 	return "http"
-}
-
-func deepLinkURL(host, path, rawQuery string) template.URL {
-	if host == "" || strings.ContainsAny(host, "\"'<>\\ \t\r\n") {
-		return ""
-	}
-	u := url.URL{Scheme: "sonolus", Host: host, Path: path, RawQuery: rawQuery}
-	return template.URL(u.String())
-}
-
-func shellLocale(acceptLang string) string {
-	bestLocale := "en"
-	bestQ := -1.0
-	for part := range strings.SplitSeq(acceptLang, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		tag, params, hasParams := strings.Cut(part, ";")
-		tag = strings.ToLower(strings.TrimSpace(tag))
-		q := 1.0
-		if hasParams {
-			for p := range strings.SplitSeq(params, ";") {
-				k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
-					if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-						q = parsed
-					}
-				}
-			}
-		}
-		if q <= 0 || q <= bestQ {
-			continue
-		}
-		var mapped string
-		switch {
-		case strings.HasPrefix(tag, "zh-hant"), strings.HasPrefix(tag, "zh-tw"), strings.HasPrefix(tag, "zh-hk"), strings.HasPrefix(tag, "zh-mo"):
-			mapped = "zht"
-		case strings.HasPrefix(tag, "zh"):
-			mapped = "zhs"
-		case strings.HasPrefix(tag, "ja"):
-			mapped = "ja"
-		case strings.HasPrefix(tag, "en"):
-			mapped = "en"
-		default:
-			continue
-		}
-		bestLocale = mapped
-		bestQ = q
-	}
-	return bestLocale
-}
-
-func htmlLang(locale string) string {
-	switch locale {
-	case "zhs":
-		return "zh-Hans"
-	case "zht":
-		return "zh-Hant"
-	case "ja":
-		return "ja"
-	default:
-		return "en"
-	}
 }
 
 type shellText struct {
@@ -417,39 +303,10 @@ func shellCopy(locale string) shellText {
 	}
 }
 
-func itemTypeForKind(kind string) core.ItemType {
-	switch kind {
-	case "levels":
-		return core.ItemTypeLevel
-	case "skins":
-		return core.ItemTypeSkin
-	case "backgrounds":
-		return core.ItemTypeBackground
-	case "effects":
-		return core.ItemTypeEffect
-	case "particles":
-		return core.ItemTypeParticle
-	case "engines":
-		return core.ItemTypeEngine
-	default:
-		return ""
-	}
-}
-
-func sourceDisplayTitle(src levelSource, locale string) string {
-	if t := src.title[locale]; t != "" {
-		return string(t)
-	}
-	if t := src.title["en"]; t != "" {
-		return string(t)
-	}
-	return "NotGarupa!"
-}
-
-func serveShell(w http.ResponseWriter, r *http.Request, s *site, u *uploads, src levelSource, kind, name string) {
-	locale := shellLocale(r.Header.Get("Accept-Language"))
+func serveShell(w http.ResponseWriter, r *http.Request, s *site, u *uploads, src webshare.SourceSpec, kind, name string) {
+	locale := webshare.AcceptLanguageLocale(r.Header.Get("Accept-Language"))
 	copyText := shellCopy(locale)
-	srcTitle := sourceDisplayTitle(src, locale)
+	srcTitle := src.TitleFor(locale)
 	scheme := shellScheme(r)
 	absURL := ""
 	if r.Host != "" {
@@ -457,12 +314,12 @@ func serveShell(w http.ResponseWriter, r *http.Request, s *site, u *uploads, src
 	}
 
 	data := shellData{
-		Lang:        htmlLang(locale),
+		Lang:        webshare.HTMLLang(locale),
 		Title:       srcTitle,
 		OGTitle:     srcTitle,
 		OGURL:       absURL,
 		Heading:     srcTitle,
-		DeepLink:    deepLinkURL(r.Host, r.URL.Path, r.URL.RawQuery),
+		DeepLink:    template.URL(webshare.DeepLinkURL(r.Host, r.URL.Path, r.URL.RawQuery)),
 		OpenLabel:   copyText.open,
 		InstallText: copyText.install,
 		InstallLink: copyText.installLink,
@@ -473,7 +330,7 @@ func serveShell(w http.ResponseWriter, r *http.Request, s *site, u *uploads, src
 	}
 
 	if kind != "" && name != "" {
-		if src.key == "notgarupa" && kind == "levels" {
+		if src.Key == "notgarupa" && kind == "levels" {
 			ctx, cancel := context.WithTimeout(r.Context(), shellFetchTimeout)
 			defer cancel()
 			l, err := u.lookupLevel(ctx, name)
@@ -497,7 +354,7 @@ func serveShell(w http.ResponseWriter, r *http.Request, s *site, u *uploads, src
 					}
 				}
 				if l.CoverFile != "" {
-					data.ImageURL = resolveResourceURL(src.path, "/api/levels/"+l.ID+"/"+l.CoverFile)
+					data.ImageURL = webshare.ResolveResourceURL(src.Path, "/api/levels/"+l.ID+"/"+l.CoverFile)
 				}
 				data.NoIndex = l.Hidden
 			}
@@ -542,15 +399,11 @@ type itemMeta struct {
 	title, subtitle, author, description, imageURL string
 }
 
-func fetchItemMeta(r *http.Request, s *site, src levelSource, kind, name, locale string) (itemMeta, int) {
-	itemType := itemTypeForKind(kind)
-	if itemType == "" {
-		return itemMeta{}, http.StatusBadGateway
-	}
+func fetchItemMeta(r *http.Request, s *site, src webshare.SourceSpec, kind, name, locale string) (itemMeta, int) {
 	ctx, cancel := context.WithTimeout(r.Context(), shellFetchTimeout)
 	defer cancel()
 
-	target := src.path + "/sonolus/" + kind + "/" + url.PathEscape(name)
+	target := src.Path + "/sonolus/" + kind + "/" + url.PathEscape(name)
 	if locale != "" {
 		target += "?localization=" + url.QueryEscape(locale)
 	}
@@ -581,44 +434,16 @@ func fetchItemMeta(r *http.Request, s *site, src levelSource, kind, name, locale
 	if err := json.Unmarshal(res.body, &details); err != nil {
 		return itemMeta{}, http.StatusBadGateway
 	}
-	decoded, err := resource.DecodeItem(itemType, details.Item)
+	summary, err := webshare.DecodeItemSummary(kind, details.Item)
 	if err != nil {
 		return itemMeta{}, http.StatusBadGateway
 	}
-	meta := itemMeta{description: string(details.Description)}
-	switch it := decoded.(type) {
-	case resource.LevelItem:
-		meta.title = string(it.Title)
-		meta.subtitle = string(it.Artists)
-		meta.author = it.Author
-		meta.imageURL = resolveResourceURL(src.path, srlURL(it.Cover))
-	case resource.SkinItem:
-		meta.title = string(it.Title)
-		meta.subtitle = string(it.Subtitle)
-		meta.author = it.Author
-		meta.imageURL = resolveResourceURL(src.path, srlURL(it.Thumbnail))
-	case resource.BackgroundItem:
-		meta.title = string(it.Title)
-		meta.subtitle = string(it.Subtitle)
-		meta.author = it.Author
-		meta.imageURL = resolveResourceURL(src.path, srlURL(it.Thumbnail))
-	case resource.EffectItem:
-		meta.title = string(it.Title)
-		meta.subtitle = string(it.Subtitle)
-		meta.author = it.Author
-		meta.imageURL = resolveResourceURL(src.path, srlURL(it.Thumbnail))
-	case resource.ParticleItem:
-		meta.title = string(it.Title)
-		meta.subtitle = string(it.Subtitle)
-		meta.author = it.Author
-		meta.imageURL = resolveResourceURL(src.path, srlURL(it.Thumbnail))
-	case resource.EngineItem:
-		meta.title = string(it.Title)
-		meta.subtitle = string(it.Subtitle)
-		meta.author = it.Author
-		meta.imageURL = resolveResourceURL(src.path, srlURL(it.Thumbnail))
-	default:
-		return itemMeta{}, http.StatusBadGateway
+	meta := itemMeta{
+		title:       summary.Title,
+		subtitle:    summary.Subtitle,
+		author:      summary.Author,
+		description: string(details.Description),
+		imageURL:    webshare.ResolveResourceURL(src.Path, webshare.SrlURL(summary.Thumbnail)),
 	}
 	if meta.description == "" {
 		meta.description = meta.subtitle

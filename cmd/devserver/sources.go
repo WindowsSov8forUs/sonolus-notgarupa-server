@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/internal/webshare"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
@@ -31,9 +32,14 @@ type levelSource struct {
 	title database.LocalizationText
 }
 
-var levelSources = []levelSource{
-	{"official", "/official", localized("Official", "官方", "官方", "公式")},
-	{"bestdori", "/bestdori", localized("Bestdori", "Bestdori", "Bestdori", "Bestdori")},
-	{"test", "/test", localized("Test server", "测试服", "測試服", "テストサーバー")},
-	{"notgarupa", "", localized("NotGarupa!", "NotGarupa!", "NotGarupa!", "NotGarupa!")},
-}
+var levelSources = func() []levelSource {
+	out := make([]levelSource, len(webshare.Sources))
+	for i, src := range webshare.Sources {
+		out[i] = levelSource{
+			key:   src.Key,
+			path:  src.Path,
+			title: localized(src.Title["en"], src.Title["zhs"], src.Title["zht"], src.Title["ja"]),
+		}
+	}
+	return out
+}()

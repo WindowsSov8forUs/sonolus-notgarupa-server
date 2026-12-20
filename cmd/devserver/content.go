@@ -77,9 +77,7 @@ func readActive(path string) (config contentConfig, raw []byte, err error) {
 		ver := filepath.Base(clean)
 		switch kind {
 		case "skin", "effect", "particle", "background":
-			if ver != "" && ver != "." && ver != string(filepath.Separator) {
-				config.PackVersions[kind] = ver
-			}
+			config.PackVersions[kind] = ver
 		}
 	}
 	return config, raw, nil

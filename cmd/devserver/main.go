@@ -102,6 +102,7 @@ func main() {
 		log.Fatalf("uploads: %v", err)
 	}
 	if *databaseURL != "" || os.Getenv("PGHOST") != "" {
+		uploaded.dbConfigured.Store(true)
 		go uploaded.connect(context.Background(), *databaseURL)
 	} else {
 		log.Printf("uploads: no database; the NotGarupa! server lists no levels")
