@@ -379,7 +379,7 @@ func (o *official) serveResource(w http.ResponseWriter, r *http.Request) {
 	}
 	types := map[string]string{"cover": "image/png", "bgm": "audio/mpeg", "preview": "audio/mpeg", "data": "application/octet-stream"}
 	w.Header().Set("Content-Type", types[kind])
-	w.Write(data)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 // setupHandlers lists, searches and details the official levels.

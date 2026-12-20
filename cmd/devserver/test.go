@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -337,10 +338,10 @@ func (t *testServer) serveResource(w http.ResponseWriter, r *http.Request) {
 	}
 	typ := "application/octet-stream"
 	if kind != "data" {
-		typ = http.DetectContentType(data)
+		typ = mediaContentType(data)
 	}
 	w.Header().Set("Content-Type", typ)
-	w.Write(data)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 // testSearchID is the upload id of an ID search (0: none; -1: invalid).

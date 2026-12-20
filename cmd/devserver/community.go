@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -498,10 +499,10 @@ func (c *community) serveResource(w http.ResponseWriter, r *http.Request) {
 	}
 	typ := "application/octet-stream"
 	if kind != "data" {
-		typ = http.DetectContentType(data)
+		typ = mediaContentType(data)
 	}
 	w.Header().Set("Content-Type", typ)
-	w.Write(data)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 // query is the Bestdori list request of a search form and page.

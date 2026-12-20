@@ -7,3 +7,5 @@
 /deploy/data/
 /deploy/pgdata/
 /deploy/.env
+# built web frontend embedded by cmd/devserver
+/cmd/devserver/webdist/

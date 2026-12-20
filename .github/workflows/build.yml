@@ -56,11 +56,13 @@ jobs:
         with:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l .)"
+      - run: ./scripts/build-web.sh
       - run: go vet ./...
+      - run: GOOS=js GOARCH=wasm go vet ./cmd/web
       # the official BMS charts of levelconv/testdata/bms are not published;
       # their tests skip. -p 1: the database tests share one database
       - run: go test -count=1 -p 1 ./...
-      - run: for f in deploy/*.sh; do sh -n "$f"; done
+      - run: for f in deploy/*.sh scripts/*.sh; do sh -n "$f"; done
 
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -116,6 +118,7 @@ jobs:
           arch="$GOARCH"; [ "$arch" = amd64 ] && arch="x86_64"
           archive="${NAME}_${version#v}_${GOOS}_${arch}"
           mkdir -p dist/pkg
+          ./scripts/build-web.sh
           go build -trimpath -ldflags "-s -w -X main.buildVersion=$version" -o "dist/pkg/devserver$ext" ./cmd/devserver
           go build -trimpath -ldflags "-s -w" -o "dist/pkg/levelconv$ext" ./cmd/levelconv
           cp README.md dist/pkg/

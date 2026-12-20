@@ -33,9 +33,11 @@ import (
 // timers) outlive the sets.
 
 type contentConfig struct {
-	Dist      string   // engine directory written by sonolus-go build
-	Resources string   // the engine's resources.json; "" skips the name check
-	Packs     []string // sonolus pack directories
+	Dist          string            // engine directory written by sonolus-go build
+	Resources     string            // the engine's resources.json; "" skips the name check
+	Packs         []string          // sonolus pack directories
+	EngineVersion string            // active engine version tag, or "local"
+	PackVersions  map[string]string // active pack version tags by kind
 }
 
 // activeContent is the active file that deploy/seed.sh writes
@@ -66,8 +68,19 @@ func readActive(path string) (config contentConfig, raw []byte, err error) {
 	}
 	config.Dist = abs(active.Engine)
 	config.Resources = filepath.Join(config.Dist, "resources.json")
+	config.EngineVersion = filepath.Base(filepath.Clean(active.Engine))
+	config.PackVersions = map[string]string{}
 	for _, pack := range active.Packs {
 		config.Packs = append(config.Packs, abs(pack))
+		clean := filepath.Clean(pack)
+		kind := filepath.Base(filepath.Dir(clean))
+		ver := filepath.Base(clean)
+		switch kind {
+		case "skin", "effect", "particle", "background":
+			if ver != "" && ver != "." && ver != string(filepath.Separator) {
+				config.PackVersions[kind] = ver
+			}
+		}
 	}
 	return config, raw, nil
 }

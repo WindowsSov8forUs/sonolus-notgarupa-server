@@ -116,7 +116,13 @@ func main() {
 		if *active != "" {
 			return readActive(*active)
 		}
-		return contentConfig{Dist: *dist, Resources: *resources, Packs: packs}, nil, nil
+		return contentConfig{
+			Dist:          *dist,
+			Resources:     *resources,
+			Packs:         packs,
+			EngineVersion: "local",
+			PackVersions:  map[string]string{},
+		}, nil, nil
 	}
 	initial, loaded, err := config()
 	if err == nil {
@@ -128,11 +134,7 @@ func main() {
 	}
 	writeStatus(*statusFile, contentStatus{Loaded: digest(loaded)})
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok\n"))
-	})
-	mux.Handle("/", s)
+	mux := newMux(s, uploaded, *version)
 
 	var listener net.Listener
 	if *listenFD > 0 {
@@ -180,6 +182,16 @@ func main() {
 		log.Fatal(err)
 	}
 	<-done
+}
+
+func newMux(s *site, u *uploads, sonolusVersion string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok\n"))
+	})
+	registerWebRoutes(mux, s, u, sonolusVersion)
+	mux.Handle("/", s)
+	return mux
 }
 
 // connTracker follows the connections that have a request to read or answer

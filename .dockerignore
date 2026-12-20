@@ -6,4 +6,5 @@ levelconv/testdata
 deploy/data
 deploy/pgdata
 deploy/.env
+cmd/devserver/webdist
 *.md

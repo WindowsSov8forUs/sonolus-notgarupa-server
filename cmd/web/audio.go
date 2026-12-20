@@ -1,0 +1,97 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"syscall/js"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type audioPlayer struct {
+	el         js.Value
+	playingURL *ui.Signal[string]
+	loading    *ui.Signal[bool]
+	failed     *ui.Signal[bool]
+	seq        uint64
+	callbacks  []js.Func
+}
+
+func newAudioPlayer() *audioPlayer {
+	doc := js.Global().Get("document")
+	el := doc.Call("createElement", "audio")
+	el.Set("preload", "none")
+	p := &audioPlayer{
+		el:         el,
+		playingURL: ui.NewSignal(""),
+		loading:    ui.NewSignal(false),
+		failed:     ui.NewSignal(false),
+	}
+	listen := func(event string, fn func()) {
+		cb := js.FuncOf(func(js.Value, []js.Value) any {
+			fn()
+			return nil
+		})
+		p.callbacks = append(p.callbacks, cb)
+		el.Call("addEventListener", event, cb)
+	}
+	listen("playing", func() {
+		p.loading.Set(false)
+		p.failed.Set(false)
+	})
+	listen("ended", func() {
+		p.playingURL.Set("")
+		p.loading.Set(false)
+	})
+	listen("error", func() {
+		if p.playingURL.Peek() != "" {
+			p.loading.Set(false)
+			p.failed.Set(true)
+			p.playingURL.Set("")
+		}
+	})
+	return p
+}
+
+// Toggle starts or stops audio playback. It calls play() synchronously so
+// mobile browsers (including iOS Safari) treat it as inside the tap gesture.
+func (p *audioPlayer) Toggle(src string) {
+	if src == "" {
+		return
+	}
+	if p.playingURL.Peek() == src {
+		p.Stop()
+		return
+	}
+	p.seq++
+	seq := p.seq
+	p.failed.Set(false)
+	p.loading.Set(true)
+	p.playingURL.Set(src)
+	p.el.Set("src", src)
+	res := p.el.Call("play")
+	if res.Type() == js.TypeObject && !res.IsNull() && res.Get("catch").Type() == js.TypeFunction {
+		var reject js.Func
+		reject = js.FuncOf(func(js.Value, []js.Value) any {
+			reject.Release()
+			if p.seq == seq {
+				p.loading.Set(false)
+				p.failed.Set(true)
+				p.playingURL.Set("")
+			}
+			return nil
+		})
+		res.Call("catch", reject)
+	}
+}
+
+func (p *audioPlayer) Stop() {
+	p.seq++
+	p.el.Call("pause")
+	if p.el.Get("src").String() != "" {
+		p.el.Call("removeAttribute", "src")
+		p.el.Call("load")
+	}
+	p.playingURL.Set("")
+	p.loading.Set(false)
+}

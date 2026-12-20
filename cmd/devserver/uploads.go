@@ -785,6 +785,24 @@ func audioExtension(data []byte) string {
 	return ""
 }
 
+var audioMIMETypes = map[string]string{
+	"mp3":  "audio/mpeg",
+	"ogg":  "audio/ogg",
+	"wav":  "audio/wave",
+	"aiff": "audio/aiff",
+	"au":   "audio/basic",
+}
+
+// mediaContentType returns the Content-Type of media bytes, fixing MPEG audio
+// frames without an ID3 header (which http.DetectContentType reports as
+// application/octet-stream).
+func mediaContentType(data []byte) string {
+	if typ, ok := audioMIMETypes[audioExtension(data)]; ok {
+		return typ
+	}
+	return http.DetectContentType(data)
+}
+
 var levelIDEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 // newLevelID is a random level id (8 characters, 40 bits): hidden levels are
@@ -795,20 +813,41 @@ func newLevelID() string {
 	return levelIDEncoding.EncodeToString(b)
 }
 
-// published returns a level that may be shown.
-func (u *uploads) published(ctx context.Context, id string) (db.Level, bool) {
+// enabled reports whether uploads are configured and connected to a database.
+func (u *uploads) enabled() bool {
+	return u != nil && len(u.cfg.keys) > 0 && u.db.Load() != nil
+}
+
+// lookupLevel returns a published level by id, or db.ErrNotFound when the
+// database is unavailable, the level is missing, or it is not published.
+func (u *uploads) lookupLevel(ctx context.Context, id string) (db.Level, error) {
+	if u == nil {
+		return db.Level{}, db.ErrNotFound
+	}
 	d := u.db.Load()
 	if d == nil {
-		return db.Level{}, false
+		return db.Level{}, db.ErrNotFound
 	}
 	l, err := d.Level(ctx, id)
+	if err != nil {
+		return db.Level{}, err
+	}
+	if l.Status != db.StatusPublished {
+		return db.Level{}, db.ErrNotFound
+	}
+	return l, nil
+}
+
+// published returns a level that may be shown.
+func (u *uploads) published(ctx context.Context, id string) (db.Level, bool) {
+	l, err := u.lookupLevel(ctx, id)
 	if err != nil {
 		if !errors.Is(err, db.ErrNotFound) {
 			log.Printf("uploads: %s: %v", id, err)
 		}
 		return db.Level{}, false
 	}
-	return l, l.Status == db.StatusPublished
+	return l, true
 }
 
 // serveFile returns a file of a published level: chart.json, the song, the
@@ -828,6 +867,10 @@ func (u *uploads) serveFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 	case levelDataFile:
 		w.Header().Set("Content-Type", "application/octet-stream")
+	default:
+		if typ, ok := audioMIMETypes[strings.TrimPrefix(filepath.Ext(file), ".")]; ok {
+			w.Header().Set("Content-Type", typ)
+		}
 	}
 	http.ServeFile(w, r, filepath.Join(u.levelDir(l.ID), file))
 }

@@ -195,9 +195,11 @@ func TestReadActive(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := contentConfig{
-		Dist:      filepath.Join(dir, "engine/v0.1.0"),
-		Resources: filepath.Join(dir, "engine/v0.1.0/resources.json"),
-		Packs:     []string{filepath.Join(dir, "packs/skin/v0.1.0"), "/abs/pack"},
+		Dist:          filepath.Join(dir, "engine/v0.1.0"),
+		Resources:     filepath.Join(dir, "engine/v0.1.0/resources.json"),
+		Packs:         []string{filepath.Join(dir, "packs/skin/v0.1.0"), "/abs/pack"},
+		EngineVersion: "v0.1.0",
+		PackVersions:  map[string]string{"skin": "v0.1.0"},
 	}
 	if !reflect.DeepEqual(config, want) || !bytes.Equal(got, raw) {
 		t.Errorf("readActive = %+v, %q", config, got)

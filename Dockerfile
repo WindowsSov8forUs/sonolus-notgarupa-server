@@ -7,7 +7,7 @@
 # the releases and switches versions without downtime; devserver follows
 # /data/active.json without a restart.
 
-ARG GO_VERSION=1.26.10
+ARG GO_VERSION=1.27.5
 ARG ALPINE_VERSION=3.24
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine${ALPINE_VERSION} AS build
@@ -15,6 +15,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+RUN ./scripts/build-web.sh
 ARG TARGETOS TARGETARCH VERSION=dev
 ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 RUN go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" -o /out/devserver ./cmd/devserver \
