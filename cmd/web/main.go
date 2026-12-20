@@ -9,9 +9,11 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall/js"
 	"time"
 
+	"github.com/WindowsSov8forUs/sonolus-core-go/core"
 	"github.com/WindowsSov8forUs/sonolus-core-go/core/resource"
 	coreserver "github.com/WindowsSov8forUs/sonolus-core-go/core/server"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/internal/webshare"
@@ -651,28 +653,35 @@ func (a *webApp) homePage(r *ui.Route) {
 	a.bindRouteLoad(r, 15*time.Second, func() (string, func(), func(context.Context, func(func()))) {
 		locale := a.locale.Get()
 		retry := retrySig.Get()
-		return fmt.Sprintf("%s\x00%d", locale, retry), nil, func(ctx context.Context, apply func(func())) {
-			for _, src := range webshare.Sources {
-				src := src
-				sig := infos[src.Key]
-				go func() {
-					if info, err := fetchServerInfo(ctx, src.Path, locale); err == nil {
-						apply(func() { sig.Set(&info) })
-					}
-				}()
-			}
-			info, err := fetchItemInfo(ctx, "", "levels", locale)
-			apply(func() {
-				if err != nil {
-					latestErr.Set(err.Error())
-					latestLoaded.Set(true)
-					return
-				}
+		return fmt.Sprintf("%s\x00%d", locale, retry), func() {
+				latestLoaded.Set(false)
 				latestErr.Set("")
-				latest.Set(levelsFromSections(info.Sections))
-				latestLoaded.Set(true)
-			})
-		}
+			}, func(ctx context.Context, apply func(func())) {
+				var wg sync.WaitGroup
+				for _, src := range webshare.Sources {
+					src := src
+					sig := infos[src.Key]
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						if info, err := fetchServerInfo(ctx, src.Path, locale); err == nil {
+							apply(func() { sig.Set(&info) })
+						}
+					}()
+				}
+				info, err := fetchItemInfo(ctx, "", "levels", locale)
+				apply(func() {
+					if err != nil {
+						latestErr.Set(err.Error())
+						latestLoaded.Set(true)
+						return
+					}
+					latestErr.Set("")
+					latest.Set(levelsFromSections(info.Sections))
+					latestLoaded.Set(true)
+				})
+				wg.Wait()
+			}
 	})
 
 	a.pageContainer(func() {
@@ -786,8 +795,12 @@ func (a *webApp) sourceHomePage(src webshare.SourceSpec, r *ui.Route) {
 		retry := retrySig.Get()
 		return fmt.Sprintf("%s\x00%d", locale, retry), func() {
 				loaded.Set(false)
+				errSig.Set("")
 			}, func(ctx context.Context, apply func(func())) {
+				var wg sync.WaitGroup
+				wg.Add(1)
 				go func() {
+					defer wg.Done()
 					if info, err := fetchServerInfo(ctx, src.Path, locale); err == nil {
 						apply(func() { infoSig.Set(&info) })
 					}
@@ -803,6 +816,7 @@ func (a *webApp) sourceHomePage(src webshare.SourceSpec, r *ui.Route) {
 					latest.Set(levelsFromSections(itemInfo.Sections))
 					loaded.Set(true)
 				})
+				wg.Wait()
 			}
 	})
 
@@ -821,9 +835,7 @@ func (a *webApp) sourceHomePage(src webshare.SourceSpec, r *ui.Route) {
 	})
 }
 
-func (a *webApp) levelRowCard(src webshare.SourceSpec, lv resource.LevelItem) {
-	coverURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(lv.Cover))
-	previewURL := levelPreviewURL(src.Path, lv)
+func (a *webApp) itemRowCard(imgURL string, imgSize float32, badgeText, title, subtitle string, tags []core.Tag, onClick func(), trailing func()) {
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
@@ -835,19 +847,21 @@ func (a *webApp) levelRowCard(src webshare.SourceSpec, lv resource.LevelItem) {
 		s.BorderColor(appPalette.border),
 		s.Hover(s.Background(appPalette.cardHover)),
 		s.Cursor(s.CursorPointer),
-	).OnClick(func() {
-		a.router.Push(src.Path + "/levels/" + lv.Name)
-	}).Children(func() {
-		a.imageBox(coverURL, 64, 64, 8, ui.Cover)
+	).OnClick(onClick).Children(func() {
+		a.imageBox(imgURL, imgSize, imgSize, 8, ui.Cover)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
-				a.badge(fmt.Sprintf("Lv.%g", lv.Rating))
-				ui.Text(string(lv.Title)).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1))
-			})
-			ui.Text(string(lv.Artists)+" · "+lv.Author).Style(s.FontSize(12), s.TextColor(appPalette.muted), s.MaxLines(1))
-			if len(lv.Tags) > 0 {
+			if badgeText != "" {
+				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
+					a.badge(badgeText)
+					ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1))
+				})
+			} else {
+				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1))
+			}
+			ui.Text(subtitle).Style(s.FontSize(12), s.TextColor(appPalette.muted), s.MaxLines(1))
+			if len(tags) > 0 {
 				ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
-					for _, tag := range lv.Tags {
+					for _, tag := range tags {
 						if tag.Title != "" {
 							a.mutedTag(string(tag.Title))
 						}
@@ -855,48 +869,34 @@ func (a *webApp) levelRowCard(src webshare.SourceSpec, lv resource.LevelItem) {
 				})
 			}
 		})
+		if trailing != nil {
+			trailing()
+		}
+	})
+}
+
+func (a *webApp) levelRowCard(src webshare.SourceSpec, lv resource.LevelItem) {
+	coverURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(lv.Cover))
+	previewURL := levelPreviewURL(src.Path, lv)
+	a.itemRowCard(coverURL, 64, fmt.Sprintf("Lv.%g", lv.Rating), string(lv.Title), string(lv.Artists)+" · "+lv.Author, lv.Tags, func() {
+		a.router.Push(src.Path + "/levels/" + lv.Name)
+	}, func() {
 		a.previewButton(previewURL, true)
 	})
 }
 
 func (a *webApp) resourceRowCard(src webshare.SourceSpec, kind string, it webshare.ItemSummary) {
 	thumbURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(it.Thumbnail))
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Gap(12),
-		s.Padding(12),
-		s.Radius(10),
-		s.Background(appPalette.card),
-		s.BorderWidth(1),
-		s.BorderColor(appPalette.border),
-		s.Hover(s.Background(appPalette.cardHover)),
-		s.Cursor(s.CursorPointer),
-	).OnClick(func() {
+	meta := it.Subtitle
+	if it.Author != "" {
+		if meta != "" {
+			meta += " · "
+		}
+		meta += it.Author
+	}
+	a.itemRowCard(thumbURL, 56, "", it.Title, meta, it.Tags, func() {
 		a.router.Push(src.Path + "/" + kind + "/" + it.Name)
-	}).Children(func() {
-		a.imageBox(thumbURL, 56, 56, 8, ui.Cover)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text(it.Title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1))
-			meta := it.Subtitle
-			if it.Author != "" {
-				if meta != "" {
-					meta += " · "
-				}
-				meta += it.Author
-			}
-			ui.Text(meta).Style(s.FontSize(12), s.TextColor(appPalette.muted), s.MaxLines(1))
-			if len(it.Tags) > 0 {
-				ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
-					for _, tag := range it.Tags {
-						if tag.Title != "" {
-							a.mutedTag(string(tag.Title))
-						}
-					}
-				})
-			}
-		})
-	})
+	}, nil)
 }
 
 type searchState struct {
@@ -1294,131 +1294,33 @@ func (a *webApp) paginationBar(curPage, pageCount *ui.Signal[int], goPage func(i
 	})
 }
 
-func (a *webApp) levelDetailPage(src webshare.SourceSpec, name string, r *ui.Route) {
-	c := ui.Current()
-	detailSig := ui.NewSignal[*coreserver.ServerItemDetails[resource.LevelItem]](nil)
-	loaded := ui.NewSignal(false)
-	notFound := ui.NewSignal(false)
-	errSig := ui.NewSignal("")
-	retrySig := ui.NewSignal(0)
-
-	r.Title(func() string {
-		if d := detailSig.Get(); d != nil && d.Item.Title != "" {
-			return string(d.Item.Title) + " · " + a.t().sources[src.Key]
-		}
-		return name + " · " + a.t().sources[src.Key]
-	})
-
-	a.bindRouteLoad(r, 20*time.Second, func() (string, func(), func(context.Context, func(func()))) {
-		locale := a.locale.Get()
-		retry := retrySig.Get()
-		return fmt.Sprintf("%s\x00%d", locale, retry), func() {
-				loaded.Set(false)
-				notFound.Set(false)
-				errSig.Set("")
-			}, func(ctx context.Context, apply func(func())) {
-				d, err := fetchLevelDetails(ctx, src.Path, name, locale)
-				apply(func() {
-					if errors.Is(err, errHTTPNotFound) {
-						notFound.Set(true)
-						loaded.Set(true)
-						return
-					}
-					if err != nil {
-						errSig.Set(err.Error())
-						loaded.Set(true)
-						return
-					}
-					detailSig.Set(&d)
-					loaded.Set(true)
-				})
-			}
-	})
-
-	path := src.Path + "/levels/" + name
-	deep := webshare.DeepLinkURL(browserHost(), path, "")
-	share := browserOrigin() + path
-
-	a.pageContainer(func() {
-		a.asyncView(loaded, notFound, errSig, func() { retrySig.Set(retrySig.Peek() + 1) }, func() {
-			d := detailSig.Peek()
-			if d == nil {
-				return
-			}
-			lv := d.Item
-			coverURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(lv.Cover))
-			previewURL := levelPreviewURL(src.Path, lv)
-
-			a.card(func() {
-				ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Start)).Children(func() {
-					a.imageBox(coverURL, 200, 200, 12, ui.Cover)
-					ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(10)).Children(func() {
-						ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-							a.badge(fmt.Sprintf("%s %g", a.t().rating, lv.Rating))
-							ui.Text(a.t().sources[src.Key]).Style(s.FontSize(12), s.TextColor(appPalette.muted))
-						})
-						ui.Text(string(lv.Title)).Style(s.FontSize(24), s.FontWeight(s.Bold))
-						ui.Text(func() string { return a.t().artists + ": " + string(lv.Artists) }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-						ui.Text(func() string { return a.t().author + ": " + lv.Author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-						if len(lv.Tags) > 0 {
-							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-								for _, tag := range lv.Tags {
-									if tag.Title != "" {
-										a.mutedTag(string(tag.Title))
-									}
-								}
-							})
-						}
-						ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4), s.Align(s.Start)).Children(func() {
-							ui.PrimaryButton(func() string { return a.t().openInSonolus }).OnClick(func() {
-								openDeepLink(deep)
-							})
-							a.previewButton(previewURL, false)
-							ui.Button(func() string {
-								return a.copyButtonLabel("share:"+path, a.t().copyLink)
-							}).OnClick(func() {
-								a.copyText(c, "share:"+path, share)
-							})
-						})
-						a.installBanner()
-					})
-				})
-				if d.Description != "" {
-					ui.Divider()
-					ui.Text(func() string { return a.t().description }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Text(string(d.Description)).Style(s.FontSize(14), s.TextColor(appPalette.muted))
-				}
-			})
-
-			for _, sec := range d.Sections {
-				if len(sec.Items) == 0 {
-					continue
-				}
-				secTitle := string(sec.Title)
-				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-					ui.Text(secTitle).Style(s.FontSize(18), s.FontWeight(s.Semibold))
-					for _, raw := range sec.Items {
-						if other, ok := raw.(resource.LevelItem); ok {
-							a.levelRowCard(src, other)
-						}
-					}
-				})
-			}
-		})
-	})
+type detailPageConfig[T any] struct {
+	fetch       func(ctx context.Context, locale string) (T, error)
+	titleOf     func(T) string
+	imageSize   float32
+	imageURLOf  func(T) string
+	headerMeta  func(T)
+	subtitleOf  func(T) (string, bool) // string and whether to render with artists label prefix
+	authorOf    func(T) string
+	tagsOf      func(T) []core.Tag
+	descOf      func(T) string
+	extraAction func(T)
+	renderExtra func(T)
 }
 
-func (a *webApp) resourceDetailPage(src webshare.SourceSpec, kind, name string, r *ui.Route) {
+func itemDetailPage[T any](a *webApp, src webshare.SourceSpec, kind, name string, r *ui.Route, cfg detailPageConfig[T]) {
 	c := ui.Current()
-	detailSig := ui.NewSignal[*resourceDetailsResult](nil)
+	detailSig := ui.NewSignalFunc[*T](nil, nil)
 	loaded := ui.NewSignal(false)
 	notFound := ui.NewSignal(false)
 	errSig := ui.NewSignal("")
 	retrySig := ui.NewSignal(0)
 
 	r.Title(func() string {
-		if d := detailSig.Get(); d != nil && d.Item.Title != "" {
-			return d.Item.Title + " · " + a.t().sources[src.Key]
+		if d := detailSig.Get(); d != nil {
+			if t := cfg.titleOf(*d); t != "" {
+				return t + " · " + a.t().sources[src.Key]
+			}
 		}
 		return name + " · " + a.t().sources[src.Key]
 	})
@@ -1431,7 +1333,7 @@ func (a *webApp) resourceDetailPage(src webshare.SourceSpec, kind, name string, 
 				notFound.Set(false)
 				errSig.Set("")
 			}, func(ctx context.Context, apply func(func())) {
-				d, err := fetchResourceDetails(ctx, src.Path, kind, name, locale)
+				d, err := cfg.fetch(ctx, locale)
 				apply(func() {
 					if errors.Is(err, errHTTPNotFound) {
 						notFound.Set(true)
@@ -1459,35 +1361,39 @@ func (a *webApp) resourceDetailPage(src webshare.SourceSpec, kind, name string, 
 			if d == nil {
 				return
 			}
-			it := d.Item
-			thumbURL := webshare.ResolveResourceURL(src.Path, webshare.SrlURL(it.Thumbnail))
+			val := *d
 			a.card(func() {
 				ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Start)).Children(func() {
-					a.imageBox(thumbURL, 160, 160, 12, ui.Cover)
+					a.imageBox(cfg.imageURLOf(val), cfg.imageSize, cfg.imageSize, 12, ui.Cover)
 					ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(10)).Children(func() {
-						ui.Text(func() string {
-							return a.t().sources[src.Key] + " · " + a.t().kinds[kind]
-						}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
-						ui.Text(it.Title).Style(s.FontSize(24), s.FontWeight(s.Bold))
-						if it.Subtitle != "" {
-							ui.Text(it.Subtitle).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+						cfg.headerMeta(val)
+						ui.Text(cfg.titleOf(val)).Style(s.FontSize(24), s.FontWeight(s.Bold))
+						if sub, isArtists := cfg.subtitleOf(val); sub != "" {
+							if isArtists {
+								ui.Text(func() string { return a.t().artists + ": " + sub }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+							} else {
+								ui.Text(sub).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+							}
 						}
-						if it.Author != "" {
-							ui.Text(func() string { return a.t().author + ": " + it.Author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+						if author := cfg.authorOf(val); author != "" {
+							ui.Text(func() string { return a.t().author + ": " + author }).Style(s.FontSize(14), s.TextColor(appPalette.muted))
 						}
-						if len(it.Tags) > 0 {
+						if tags := cfg.tagsOf(val); len(tags) > 0 {
 							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-								for _, tag := range it.Tags {
+								for _, tag := range tags {
 									if tag.Title != "" {
 										a.mutedTag(string(tag.Title))
 									}
 								}
 							})
 						}
-						ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4)).Children(func() {
+						ui.Row().Style(s.Wrap(true), s.Gap(8), s.PaddingTop(4), s.Align(s.Start)).Children(func() {
 							ui.PrimaryButton(func() string { return a.t().openInSonolus }).OnClick(func() {
 								openDeepLink(deep)
 							})
+							if cfg.extraAction != nil {
+								cfg.extraAction(val)
+							}
 							ui.Button(func() string {
 								return a.copyButtonLabel("share:"+path, a.t().copyLink)
 							}).OnClick(func() {
@@ -1497,13 +1403,82 @@ func (a *webApp) resourceDetailPage(src webshare.SourceSpec, kind, name string, 
 						a.installBanner()
 					})
 				})
-				if d.Description != "" {
+				if desc := cfg.descOf(val); desc != "" {
 					ui.Divider()
 					ui.Text(func() string { return a.t().description }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Text(d.Description).Style(s.FontSize(14), s.TextColor(appPalette.muted))
+					ui.Text(desc).Style(s.FontSize(14), s.TextColor(appPalette.muted))
 				}
 			})
+			if cfg.renderExtra != nil {
+				cfg.renderExtra(val)
+			}
 		})
+	})
+}
+
+func (a *webApp) levelDetailPage(src webshare.SourceSpec, name string, r *ui.Route) {
+	itemDetailPage(a, src, "levels", name, r, detailPageConfig[coreserver.ServerItemDetails[resource.LevelItem]]{
+		fetch: func(ctx context.Context, locale string) (coreserver.ServerItemDetails[resource.LevelItem], error) {
+			return fetchLevelDetails(ctx, src.Path, name, locale)
+		},
+		titleOf:   func(d coreserver.ServerItemDetails[resource.LevelItem]) string { return string(d.Item.Title) },
+		imageSize: 200,
+		imageURLOf: func(d coreserver.ServerItemDetails[resource.LevelItem]) string {
+			return webshare.ResolveResourceURL(src.Path, webshare.SrlURL(d.Item.Cover))
+		},
+		headerMeta: func(d coreserver.ServerItemDetails[resource.LevelItem]) {
+			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+				a.badge(fmt.Sprintf("%s %g", a.t().rating, d.Item.Rating))
+				ui.Text(a.t().sources[src.Key]).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+			})
+		},
+		subtitleOf: func(d coreserver.ServerItemDetails[resource.LevelItem]) (string, bool) {
+			return string(d.Item.Artists), true
+		},
+		authorOf: func(d coreserver.ServerItemDetails[resource.LevelItem]) string { return d.Item.Author },
+		tagsOf:   func(d coreserver.ServerItemDetails[resource.LevelItem]) []core.Tag { return d.Item.Tags },
+		descOf:   func(d coreserver.ServerItemDetails[resource.LevelItem]) string { return string(d.Description) },
+		extraAction: func(d coreserver.ServerItemDetails[resource.LevelItem]) {
+			a.previewButton(levelPreviewURL(src.Path, d.Item), false)
+		},
+		renderExtra: func(d coreserver.ServerItemDetails[resource.LevelItem]) {
+			for _, sec := range d.Sections {
+				if len(sec.Items) == 0 {
+					continue
+				}
+				secTitle := string(sec.Title)
+				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+					ui.Text(secTitle).Style(s.FontSize(18), s.FontWeight(s.Semibold))
+					for _, raw := range sec.Items {
+						if other, ok := raw.(resource.LevelItem); ok {
+							a.levelRowCard(src, other)
+						}
+					}
+				})
+			}
+		},
+	})
+}
+
+func (a *webApp) resourceDetailPage(src webshare.SourceSpec, kind, name string, r *ui.Route) {
+	itemDetailPage(a, src, kind, name, r, detailPageConfig[resourceDetailsResult]{
+		fetch: func(ctx context.Context, locale string) (resourceDetailsResult, error) {
+			return fetchResourceDetails(ctx, src.Path, kind, name, locale)
+		},
+		titleOf:   func(d resourceDetailsResult) string { return d.Item.Title },
+		imageSize: 160,
+		imageURLOf: func(d resourceDetailsResult) string {
+			return webshare.ResolveResourceURL(src.Path, webshare.SrlURL(d.Item.Thumbnail))
+		},
+		headerMeta: func(resourceDetailsResult) {
+			ui.Text(func() string {
+				return a.t().sources[src.Key] + " · " + a.t().kinds[kind]
+			}).Style(s.FontSize(12), s.TextColor(appPalette.muted))
+		},
+		subtitleOf: func(d resourceDetailsResult) (string, bool) { return d.Item.Subtitle, false },
+		authorOf:   func(d resourceDetailsResult) string { return d.Item.Author },
+		tagsOf:     func(d resourceDetailsResult) []core.Tag { return d.Item.Tags },
+		descOf:     func(d resourceDetailsResult) string { return d.Description },
 	})
 }
 
