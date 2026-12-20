@@ -43,16 +43,18 @@ var appPalette = palette{
 }
 
 type webApp struct {
-	router     *ui.Router
-	locale     *ui.Signal[string]
-	winWidth   *ui.Signal[int]
-	audio      *audioPlayer
-	status     *ui.Signal[*apiStatus]
-	copiedKey  *ui.Signal[string]
-	copyTimer  *time.Timer
-	shellGone  bool
-	resizeFunc js.Func
-	lastPath   string
+	router      *ui.Router
+	locale      *ui.Signal[string]
+	winWidth    *ui.Signal[int]
+	audio       *audioPlayer
+	status      *ui.Signal[*apiStatus]
+	copiedKey   *ui.Signal[string]
+	copyTimer   *time.Timer
+	post        func(func())
+	shellGone   bool
+	resizeBound bool
+	resizeFunc  js.Func
+	lastLoc     string
 }
 
 func browserLocation() string {
@@ -105,13 +107,8 @@ func newWebApp() *webApp {
 		audio:     newAudioPlayer(),
 		status:    ui.NewSignal[*apiStatus](nil),
 		copiedKey: ui.NewSignal(""),
-		lastPath:  router.Path(),
+		lastLoc:   router.Location(),
 	}
-	app.resizeFunc = js.FuncOf(func(js.Value, []js.Value) any {
-		app.winWidth.Set(js.Global().Get("innerWidth").Int())
-		return nil
-	})
-	js.Global().Call("addEventListener", "resize", app.resizeFunc)
 	return app
 }
 
@@ -154,6 +151,19 @@ func (a *webApp) copyButtonLabel(key, defaultLabel string) string {
 
 func (a *webApp) view() {
 	c := ui.Current()
+	a.post = c.Post
+	a.audio.setPost(c.Post)
+	if !a.resizeBound {
+		a.resizeBound = true
+		a.resizeFunc = js.FuncOf(func(js.Value, []js.Value) any {
+			width := js.Global().Get("innerWidth").Int()
+			if a.post != nil {
+				a.post(func() { a.winWidth.Set(width) })
+			}
+			return nil
+		})
+		js.Global().Call("addEventListener", "resize", a.resizeFunc)
+	}
 	if !a.shellGone {
 		a.shellGone = true
 		c.Post(removeShell)
@@ -162,9 +172,14 @@ func (a *webApp) view() {
 		setDocumentLang(a.locale.Get())
 	})
 	ui.Effect(func() {
-		p := a.router.Path()
-		if p != a.lastPath {
-			a.lastPath = p
+		if title := a.router.Title(); title != "" {
+			js.Global().Get("document").Set("title", title)
+		}
+	})
+	ui.Effect(func() {
+		loc := a.router.Location()
+		if loc != a.lastLoc {
+			a.lastLoc = loc
 			a.audio.Stop()
 		}
 	})
@@ -246,21 +261,23 @@ func (a *webApp) topBar() {
 func (a *webApp) routePage(r *ui.Route) {
 	switch {
 	case r.Match("/"):
-		r.Title("NotGarupa!")
-		a.homePage()
+		r.Title(func() string { return "NotGarupa!" })
+		a.homePage(r)
 		return
 	}
 	for _, src := range WebSources {
+		src := src
 		if src.Path != "" && r.Match(src.Path) {
-			r.Title(a.t().sources[src.Key])
-			a.sourceHomePage(src)
+			r.Title(func() string { return a.t().sources[src.Key] })
+			a.sourceHomePage(src, r)
 			return
 		}
 		for _, kind := range ItemKinds {
+			kind := kind
 			base := src.Path + "/" + kind
 			switch {
 			case r.Match(base + "/info"):
-				r.Title(a.t().sources[src.Key] + " · " + a.t().kinds[kind])
+				r.Title(func() string { return a.t().sources[src.Key] + " · " + a.t().kinds[kind] })
 				if kind == "levels" {
 					a.levelListPage(src, r, true)
 				} else {
@@ -268,7 +285,7 @@ func (a *webApp) routePage(r *ui.Route) {
 				}
 				return
 			case r.Match(base + "/list"):
-				r.Title(a.t().sources[src.Key] + " · " + a.t().kinds[kind])
+				r.Title(func() string { return a.t().sources[src.Key] + " · " + a.t().kinds[kind] })
 				if kind == "levels" {
 					a.levelListPage(src, r, false)
 				} else {
@@ -277,17 +294,17 @@ func (a *webApp) routePage(r *ui.Route) {
 				return
 			case r.Match(base + "/{name}"):
 				name := r.Param("name")
-				r.Title(name + " · " + a.t().sources[src.Key])
+				r.Title(func() string { return name + " · " + a.t().sources[src.Key] })
 				if kind == "levels" {
-					a.levelDetailPage(src, name)
+					a.levelDetailPage(src, name, r)
 				} else {
-					a.resourceDetailPage(src, kind, name)
+					a.resourceDetailPage(src, kind, name, r)
 				}
 				return
 			}
 		}
 	}
-	r.Title("404 · NotGarupa!")
+	r.Title(func() string { return "404 · NotGarupa!" })
 	a.notFoundPage()
 }
 
@@ -403,7 +420,7 @@ func (a *webApp) installBanner() {
 	})
 }
 
-func (a *webApp) homePage() {
+func (a *webApp) homePage(r *ui.Route) {
 	c := ui.Current()
 	infos := make(map[string]*ui.Signal[*coreserver.ServerInfo], len(WebSources))
 	for _, src := range WebSources {
@@ -414,6 +431,7 @@ func (a *webApp) homePage() {
 	latestErr := ui.NewSignal("")
 
 	var seq uint64
+	var loadedKey string
 	loadHome := func(locale string) {
 		seq++
 		mySeq := seq
@@ -441,9 +459,9 @@ func (a *webApp) homePage() {
 				if seq != mySeq {
 					return
 				}
-				latestLoaded.Set(true)
 				if err != nil {
 					latestErr.Set(err.Error())
+					latestLoaded.Set(true)
 					return
 				}
 				latestErr.Set("")
@@ -456,12 +474,21 @@ func (a *webApp) homePage() {
 					}
 				}
 				latest.Set(items)
+				latestLoaded.Set(true)
 			})
 		}()
 	}
 
 	ui.Effect(func() {
-		loadHome(a.locale.Get())
+		if !r.Active() {
+			return
+		}
+		locale := a.locale.Get()
+		if locale == loadedKey {
+			return
+		}
+		loadedKey = locale
+		loadHome(locale)
 	})
 
 	a.pageContainer(func() {
@@ -650,7 +677,7 @@ func (a *webApp) statusBar() {
 	})
 }
 
-func (a *webApp) sourceHomePage(src SourceSpec) {
+func (a *webApp) sourceHomePage(src SourceSpec, r *ui.Route) {
 	c := ui.Current()
 	infoSig := ui.NewSignal[*coreserver.ServerInfo](nil)
 	latest := ui.NewSignalFunc[[]resource.LevelItem](nil, nil)
@@ -658,8 +685,16 @@ func (a *webApp) sourceHomePage(src SourceSpec) {
 	errSig := ui.NewSignal("")
 
 	var seq uint64
+	var loadedKey string
 	ui.Effect(func() {
+		if !r.Active() {
+			return
+		}
 		locale := a.locale.Get()
+		if locale == loadedKey {
+			return
+		}
+		loadedKey = locale
 		seq++
 		mySeq := seq
 		loaded.Set(false)
@@ -682,9 +717,9 @@ func (a *webApp) sourceHomePage(src SourceSpec) {
 				if seq != mySeq {
 					return
 				}
-				loaded.Set(true)
 				if err != nil {
 					errSig.Set(err.Error())
+					loaded.Set(true)
 					return
 				}
 				errSig.Set("")
@@ -697,6 +732,7 @@ func (a *webApp) sourceHomePage(src SourceSpec) {
 					}
 				}
 				latest.Set(items)
+				loaded.Set(true)
 			})
 		}()
 	})
@@ -1108,11 +1144,20 @@ func (a *webApp) levelListPage(src SourceSpec, r *ui.Route, isInfo bool) {
 
 	baseListPath := src.Path + "/levels/list"
 	var seq uint64
+	var loadedKey string
 	ui.Effect(func() {
+		if !r.Active() {
+			return
+		}
 		loc := r.Location()
 		locale := a.locale.Get()
-		_ = retrySig.Get()
+		retry := retrySig.Get()
 		rawQ := RawQueryOf(loc)
+		key := fmt.Sprintf("%s\x00%s\x00%d", locale, rawQ, retry)
+		if key == loadedKey {
+			return
+		}
+		loadedKey = key
 		formType, opts, page := ParseListQuery(rawQ)
 		curPageSig.Set(page)
 		seq++
@@ -1128,9 +1173,9 @@ func (a *webApp) levelListPage(src SourceSpec, r *ui.Route, isInfo bool) {
 					if seq != mySeq {
 						return
 					}
-					loaded.Set(true)
 					if err != nil {
 						errSig.Set(err.Error())
+						loaded.Set(true)
 						return
 					}
 					var items []resource.LevelItem
@@ -1144,6 +1189,7 @@ func (a *webApp) levelListPage(src SourceSpec, r *ui.Route, isInfo bool) {
 					itemsSig.Set(items)
 					pageCountSig.Set(1)
 					ss.syncFrom(info.Searches, formType, opts)
+					loaded.Set(true)
 				})
 				return
 			}
@@ -1152,14 +1198,15 @@ func (a *webApp) levelListPage(src SourceSpec, r *ui.Route, isInfo bool) {
 				if seq != mySeq {
 					return
 				}
-				loaded.Set(true)
 				if err != nil {
 					errSig.Set(err.Error())
+					loaded.Set(true)
 					return
 				}
 				itemsSig.Set(res.Items)
 				pageCountSig.Set(res.PageCount)
 				ss.syncFrom(res.Searches, formType, opts)
+				loaded.Set(true)
 			})
 		}()
 	})
@@ -1253,7 +1300,7 @@ func (a *webApp) paginationBar(curPage, pageCount *ui.Signal[int], goPage func(i
 	})
 }
 
-func (a *webApp) levelDetailPage(src SourceSpec, name string) {
+func (a *webApp) levelDetailPage(src SourceSpec, name string, r *ui.Route) {
 	c := ui.Current()
 	detailSig := ui.NewSignal[*coreserver.ServerItemDetails[resource.LevelItem]](nil)
 	loaded := ui.NewSignal(false)
@@ -1261,10 +1308,26 @@ func (a *webApp) levelDetailPage(src SourceSpec, name string) {
 	errSig := ui.NewSignal("")
 	retrySig := ui.NewSignal(0)
 
+	r.Title(func() string {
+		if d := detailSig.Get(); d != nil && d.Item.Title != "" {
+			return string(d.Item.Title) + " · " + a.t().sources[src.Key]
+		}
+		return name + " · " + a.t().sources[src.Key]
+	})
+
 	var seq uint64
+	var loadedKey string
 	ui.Effect(func() {
+		if !r.Active() {
+			return
+		}
 		locale := a.locale.Get()
-		_ = retrySig.Get()
+		retry := retrySig.Get()
+		key := fmt.Sprintf("%s\x00%d", locale, retry)
+		if key == loadedKey {
+			return
+		}
+		loadedKey = key
 		seq++
 		mySeq := seq
 		loaded.Set(false)
@@ -1278,16 +1341,18 @@ func (a *webApp) levelDetailPage(src SourceSpec, name string) {
 				if seq != mySeq {
 					return
 				}
-				loaded.Set(true)
 				if errors.Is(err, errHTTPNotFound) {
 					notFound.Set(true)
+					loaded.Set(true)
 					return
 				}
 				if err != nil {
 					errSig.Set(err.Error())
+					loaded.Set(true)
 					return
 				}
 				detailSig.Set(&d)
+				loaded.Set(true)
 			})
 		}()
 	})
@@ -1403,11 +1468,20 @@ func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isIn
 
 	baseListPath := src.Path + "/" + kind + "/list"
 	var seq uint64
+	var loadedKey string
 	ui.Effect(func() {
+		if !r.Active() {
+			return
+		}
 		loc := r.Location()
 		locale := a.locale.Get()
-		_ = retrySig.Get()
+		retry := retrySig.Get()
 		rawQ := RawQueryOf(loc)
+		key := fmt.Sprintf("%s\x00%s\x00%d", locale, rawQ, retry)
+		if key == loadedKey {
+			return
+		}
+		loadedKey = key
 		formType, opts, page := ParseListQuery(rawQ)
 		curPageSig.Set(page)
 		seq++
@@ -1423,9 +1497,9 @@ func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isIn
 					if seq != mySeq {
 						return
 					}
-					loaded.Set(true)
 					if err != nil {
 						errSig.Set(err.Error())
+						loaded.Set(true)
 						return
 					}
 					var items []resourceSummary
@@ -1439,6 +1513,7 @@ func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isIn
 					itemsSig.Set(items)
 					pageCountSig.Set(1)
 					ss.syncFrom(info.Searches, formType, opts)
+					loaded.Set(true)
 				})
 				return
 			}
@@ -1447,14 +1522,15 @@ func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isIn
 				if seq != mySeq {
 					return
 				}
-				loaded.Set(true)
 				if err != nil {
 					errSig.Set(err.Error())
+					loaded.Set(true)
 					return
 				}
 				itemsSig.Set(res.Items)
 				pageCountSig.Set(res.PageCount)
 				ss.syncFrom(res.Searches, formType, opts)
+				loaded.Set(true)
 			})
 		}()
 	})
@@ -1514,7 +1590,7 @@ func (a *webApp) resourceListPage(src SourceSpec, kind string, r *ui.Route, isIn
 	})
 }
 
-func (a *webApp) resourceDetailPage(src SourceSpec, kind, name string) {
+func (a *webApp) resourceDetailPage(src SourceSpec, kind, name string, r *ui.Route) {
 	c := ui.Current()
 	detailSig := ui.NewSignal[*resourceDetailsResult](nil)
 	loaded := ui.NewSignal(false)
@@ -1522,10 +1598,26 @@ func (a *webApp) resourceDetailPage(src SourceSpec, kind, name string) {
 	errSig := ui.NewSignal("")
 	retrySig := ui.NewSignal(0)
 
+	r.Title(func() string {
+		if d := detailSig.Get(); d != nil && d.Item.Title != "" {
+			return d.Item.Title + " · " + a.t().sources[src.Key]
+		}
+		return name + " · " + a.t().sources[src.Key]
+	})
+
 	var seq uint64
+	var loadedKey string
 	ui.Effect(func() {
+		if !r.Active() {
+			return
+		}
 		locale := a.locale.Get()
-		_ = retrySig.Get()
+		retry := retrySig.Get()
+		key := fmt.Sprintf("%s\x00%d", locale, retry)
+		if key == loadedKey {
+			return
+		}
+		loadedKey = key
 		seq++
 		mySeq := seq
 		loaded.Set(false)
@@ -1539,16 +1631,18 @@ func (a *webApp) resourceDetailPage(src SourceSpec, kind, name string) {
 				if seq != mySeq {
 					return
 				}
-				loaded.Set(true)
 				if errors.Is(err, errHTTPNotFound) {
 					notFound.Set(true)
+					loaded.Set(true)
 					return
 				}
 				if err != nil {
 					errSig.Set(err.Error())
+					loaded.Set(true)
 					return
 				}
 				detailSig.Set(&d)
+				loaded.Set(true)
 			})
 		}()
 	})

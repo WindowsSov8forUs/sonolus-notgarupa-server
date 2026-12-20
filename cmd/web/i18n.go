@@ -188,7 +188,7 @@ func stringsFor(locale string) uiStrings {
 				"notgarupa": "NotGarupa!",
 				"official":  "公式",
 				"bestdori":  "Bestdori",
-				"test":      "テスト服",
+				"test":      "テストサーバー",
 			},
 			kinds: map[string]string{
 				"levels":      "譜面",

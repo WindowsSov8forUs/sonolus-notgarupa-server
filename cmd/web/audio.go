@@ -3,6 +3,7 @@
 package main
 
 import (
+	"sync"
 	"syscall/js"
 
 	"github.com/egoist/mygo/ui"
@@ -13,6 +14,7 @@ type audioPlayer struct {
 	playingURL *ui.Signal[string]
 	loading    *ui.Signal[bool]
 	failed     *ui.Signal[bool]
+	post       func(func())
 	seq        uint64
 	callbacks  []js.Func
 }
@@ -29,7 +31,9 @@ func newAudioPlayer() *audioPlayer {
 	}
 	listen := func(event string, fn func()) {
 		cb := js.FuncOf(func(js.Value, []js.Value) any {
-			fn()
+			if p.post != nil {
+				p.post(fn)
+			}
 			return nil
 		})
 		p.callbacks = append(p.callbacks, cb)
@@ -53,6 +57,10 @@ func newAudioPlayer() *audioPlayer {
 	return p
 }
 
+func (p *audioPlayer) setPost(post func(func())) {
+	p.post = post
+}
+
 // Toggle starts or stops audio playback. It calls play() synchronously so
 // mobile browsers (including iOS Safari) treat it as inside the tap gesture.
 func (p *audioPlayer) Toggle(src string) {
@@ -70,18 +78,33 @@ func (p *audioPlayer) Toggle(src string) {
 	p.playingURL.Set(src)
 	p.el.Set("src", src)
 	res := p.el.Call("play")
-	if res.Type() == js.TypeObject && !res.IsNull() && res.Get("catch").Type() == js.TypeFunction {
-		var reject js.Func
-		reject = js.FuncOf(func(js.Value, []js.Value) any {
-			reject.Release()
-			if p.seq == seq {
-				p.loading.Set(false)
-				p.failed.Set(true)
-				p.playingURL.Set("")
+	if res.Type() == js.TypeObject && !res.IsNull() && res.Get("then").Type() == js.TypeFunction {
+		var onFulfill, onReject js.Func
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				onFulfill.Release()
+				onReject.Release()
+			})
+		}
+		onFulfill = js.FuncOf(func(js.Value, []js.Value) any {
+			release()
+			return nil
+		})
+		onReject = js.FuncOf(func(js.Value, []js.Value) any {
+			release()
+			if p.post != nil {
+				p.post(func() {
+					if p.seq == seq {
+						p.loading.Set(false)
+						p.failed.Set(true)
+						p.playingURL.Set("")
+					}
+				})
 			}
 			return nil
 		})
-		res.Call("catch", reject)
+		res.Call("then", onFulfill, onReject)
 	}
 }
 

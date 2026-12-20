@@ -43,6 +43,8 @@ func TestResolveResourceURL(t *testing.T) {
 		{"/bestdori", "/community/123/audio", "/bestdori/community/123/audio"},
 		{"/test", "/ayachan/1/cover/abc", "/test/ayachan/1/cover/abc"},
 		{"/official", "/sonolus/repository/banner", "/official/sonolus/repository/banner"},
+		{"/official", "garupa/835/cover", "/official/garupa/835/cover"},
+		{"", "api/levels/abc/cover.png", "/api/levels/abc/cover.png"},
 		{"/official", "https://cdn.example.com/a.png", "https://cdn.example.com/a.png"},
 		{"/test", "http://cdn.example.com/a.mp3", "http://cdn.example.com/a.mp3"},
 		{"/official", "", ""},

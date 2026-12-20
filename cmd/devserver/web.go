@@ -138,13 +138,7 @@ var shellTemplate = template.Must(template.New("shell").Parse(`<!doctype html>
       };
       WebAssembly.instantiateStreaming(fetch("{{.WasmURL}}"), go.importObject)
         .then((res) => go.run(res.instance))
-        .catch((err) => {
-          fetch("{{.WasmURL}}")
-            .then((r) => r.arrayBuffer())
-            .then((buf) => WebAssembly.instantiate(buf, go.importObject))
-            .then((res) => go.run(res.instance))
-            .catch(() => showError(err));
-        });
+        .catch(showError);
     })();
   </script>
 </body>
@@ -298,10 +292,10 @@ func resolveResourceURL(sourcePath, rawURL string) string {
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
 		return rawURL
 	}
-	if strings.HasPrefix(rawURL, "/") && sourcePath != "" {
+	if strings.HasPrefix(rawURL, "/") {
 		return sourcePath + rawURL
 	}
-	return rawURL
+	return sourcePath + "/" + rawURL
 }
 
 func shellScheme(r *http.Request) string {

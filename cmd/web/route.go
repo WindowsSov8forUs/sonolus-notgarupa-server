@@ -67,10 +67,10 @@ func ResolveResourceURL(sourcePath, rawURL string) string {
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
 		return rawURL
 	}
-	if strings.HasPrefix(rawURL, "/") && sourcePath != "" {
+	if strings.HasPrefix(rawURL, "/") {
 		return sourcePath + rawURL
 	}
-	return rawURL
+	return sourcePath + "/" + rawURL
 }
 
 // DeepLinkURL builds a sonolus:// deep link from host and requestURI.
