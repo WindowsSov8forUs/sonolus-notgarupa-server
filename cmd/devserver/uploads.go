@@ -171,7 +171,6 @@ var errDBUnavailable = errors.New("uploads database is not connected yet")
 // connect opens the database in the background (retrying), then converts
 // again the levels of an older converter version.
 func (u *uploads) connect(ctx context.Context, url string) {
-	u.dbConfigured.Store(true)
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 		d, err := db.Open(attempt, url)
@@ -822,13 +821,13 @@ func (u *uploads) enabled() bool {
 	return len(u.cfg.keys) > 0 && u.db.Load() != nil
 }
 
-// lookupLevel returns a published level by id. When no database or upload key
-// is configured it returns db.ErrNotFound; when configured but not yet
-// connected it returns errDBUnavailable so the web shell degrades to 200.
+// lookupLevel returns a published level by id. When no database is configured
+// it returns db.ErrNotFound; when configured but not yet connected it returns
+// errDBUnavailable so the web shell degrades to 200.
 func (u *uploads) lookupLevel(ctx context.Context, id string) (db.Level, error) {
 	d := u.db.Load()
 	if d == nil {
-		if u.dbConfigured.Load() || len(u.cfg.keys) > 0 {
+		if u.dbConfigured.Load() {
 			return db.Level{}, errDBUnavailable
 		}
 		return db.Level{}, db.ErrNotFound

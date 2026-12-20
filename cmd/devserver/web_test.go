@@ -192,12 +192,18 @@ func TestShellMetaAndHiddenNoIndex(t *testing.T) {
 		t.Errorf("timeout shell took too long: %s", time.Since(start))
 	}
 
-	// Unconfigured uploads -> 404; configured but DB not connected -> 200 generic shell
+	// Unconfigured database (with or without upload keys) -> 404; configured but DB not connected -> 200 generic shell
 	unconfiguredMux := newMux(loadTestSite(t), &uploads{}, "1.1.4")
 	wUnconf := httptest.NewRecorder()
 	unconfiguredMux.ServeHTTP(wUnconf, httptest.NewRequest(http.MethodGet, "http://example.com/levels/missing0", nil))
 	if wUnconf.Code != http.StatusNotFound {
 		t.Errorf("unconfigured uploads GET /levels/missing0: %d, want 404", wUnconf.Code)
+	}
+	keysOnlyMux := newMux(loadTestSite(t), &uploads{cfg: uploadConfig{keys: [][]byte{[]byte(testUploadKey)}}}, "1.1.4")
+	wKeysOnly := httptest.NewRecorder()
+	keysOnlyMux.ServeHTTP(wKeysOnly, httptest.NewRequest(http.MethodGet, "http://example.com/levels/missing0", nil))
+	if wKeysOnly.Code != http.StatusNotFound {
+		t.Errorf("keys-only uploads GET /levels/missing0: %d, want 404", wKeysOnly.Code)
 	}
 	connectingUploads := &uploads{}
 	connectingUploads.dbConfigured.Store(true)
