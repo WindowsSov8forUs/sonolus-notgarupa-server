@@ -24,11 +24,7 @@ import (
 // the center notgarupa-server from GarupaEditor. devserver has no database or
 // upload endpoints; it reads published levels from -center over HTTP.
 
-const (
-	uploadForm                        = "filter"
-	illustBackgroundDataFile          = "illust-background-data.json.gz"
-	illustBackgroundConfigurationFile = "illust-background-configuration.json.gz"
-)
+const uploadForm = "filter"
 
 // illustBackgroundTitle names a level's custom background item.
 var illustBackgroundTitle = localized("Custom Background", "自定义背景", "自訂背景", "カスタム背景")
@@ -49,52 +45,51 @@ func newCenterLevels(engine, center string) *centerLevels {
 
 func (u *centerLevels) routes(*http.ServeMux) {}
 
-func (u *centerLevels) fetchList(ctx context.Context, keywords string, page int) (notgarupa.UploadedLevelList, int, error) {
+func (u *centerLevels) getJSON(ctx context.Context, path string, dst any) (int, error) {
+	endpoint := u.center + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return http.StatusNotFound, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, fmt.Errorf("GET %s: HTTP %d", endpoint, resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+		return resp.StatusCode, err
+	}
+	return http.StatusOK, nil
+}
+
+func (u *centerLevels) fetchList(ctx context.Context, keywords string, page int) (notgarupa.UploadedLevelList, error) {
 	q := url.Values{}
 	if keywords != "" {
 		q.Set("keywords", keywords)
 	}
 	q.Set("page", strconv.Itoa(page))
-	endpoint := u.center + "/api/levels?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return notgarupa.UploadedLevelList{}, 0, err
-	}
-	resp, err := u.client.Do(req)
-	if err != nil {
-		return notgarupa.UploadedLevelList{}, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return notgarupa.UploadedLevelList{}, resp.StatusCode, fmt.Errorf("GET %s: HTTP %d", endpoint, resp.StatusCode)
-	}
 	var out notgarupa.UploadedLevelList
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return notgarupa.UploadedLevelList{}, resp.StatusCode, err
+	status, err := u.getJSON(ctx, "/api/levels?"+q.Encode(), &out)
+	if err != nil {
+		return notgarupa.UploadedLevelList{}, err
 	}
-	return out, http.StatusOK, nil
+	if status != http.StatusOK {
+		return notgarupa.UploadedLevelList{}, fmt.Errorf("GET %s/api/levels?%s: HTTP %d", u.center, q.Encode(), status)
+	}
+	return out, nil
 }
 
 func (u *centerLevels) fetchLevel(ctx context.Context, id string) (notgarupa.UploadedLevel, int, error) {
-	endpoint := u.center + "/api/levels/" + url.PathEscape(id)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return notgarupa.UploadedLevel{}, 0, err
-	}
-	resp, err := u.client.Do(req)
-	if err != nil {
-		return notgarupa.UploadedLevel{}, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return notgarupa.UploadedLevel{}, http.StatusNotFound, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return notgarupa.UploadedLevel{}, resp.StatusCode, fmt.Errorf("GET %s: HTTP %d", endpoint, resp.StatusCode)
-	}
 	var out notgarupa.UploadedLevel
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return notgarupa.UploadedLevel{}, resp.StatusCode, err
+	status, err := u.getJSON(ctx, "/api/levels/"+url.PathEscape(id), &out)
+	if err != nil || status == http.StatusNotFound {
+		return notgarupa.UploadedLevel{}, status, err
 	}
 	return out, http.StatusOK, nil
 }
@@ -137,13 +132,7 @@ func (u *centerLevels) levelItem(ctx sonolusserver.Context, l notgarupa.Uploaded
 		// the level's own background item, given inline (it is in no list)
 		image := link(ib)
 		ibData := l.Files["illustBackgroundData"]
-		if ibData.File == "" {
-			ibData.File = illustBackgroundDataFile
-		}
 		ibCfg := l.Files["illustBackgroundConfiguration"]
-		if ibCfg.File == "" {
-			ibCfg.File = illustBackgroundConfigurationFile
-		}
 		background := database.DatabaseBackgroundItem{
 			Name: l.ID + "-illust-background", Version: 2,
 			Title: illustBackgroundTitle, Subtitle: same(l.Title), Author: same(l.Author), Tags: []database.DatabaseTag{},
@@ -202,7 +191,7 @@ func (u *centerLevels) install(server *sonolusserver.Sonolus) {
 	group.InfoHandler = func(ctx sonolusserver.Context, typ string) (sonolusserver.ItemInfoModel[sonolusserver.LevelItemModel], *sonolusserver.ServerError) {
 		items := []sonolusserver.LevelItemModel{}
 		if u.center != "" {
-			resp, _, err := u.fetchList(context.Background(), "", 0)
+			resp, err := u.fetchList(context.Background(), "", 0)
 			if err != nil {
 				log.Printf("notgarupa: newest: %v", err)
 			} else {
@@ -242,7 +231,7 @@ func (u *centerLevels) install(server *sonolusserver.Sonolus) {
 		if page < 0 {
 			return out, nil
 		}
-		resp, _, err := u.fetchList(context.Background(), opt("keywords"), page)
+		resp, err := u.fetchList(context.Background(), opt("keywords"), page)
 		if err != nil {
 			log.Printf("notgarupa: list: %v", err)
 			return out, sonolusserver.StatusError(502)

@@ -13,6 +13,11 @@ import (
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
+const (
+	testIllustBackgroundDataFile          = "illust-background-data.json.gz"
+	testIllustBackgroundConfigurationFile = "illust-background-configuration.json.gz"
+)
+
 func loadTestSiteWithNotGarupa(t *testing.T, u levels) *site {
 	t.Helper()
 	dir := t.TempDir()
@@ -88,8 +93,8 @@ func TestIllustBackgroundItem(t *testing.T) {
 			"bgm":                           {File: "bgm.mp3", Hash: "b"},
 			"data":                          {File: "level.json.gz", Hash: "d"},
 			"illustBackground":              {File: "illust-background.png", Hash: "i"},
-			"illustBackgroundData":          {File: illustBackgroundDataFile, Hash: "id"},
-			"illustBackgroundConfiguration": {File: illustBackgroundConfigurationFile, Hash: "ic"},
+			"illustBackgroundData":          {File: testIllustBackgroundDataFile, Hash: "id"},
+			"illustBackgroundConfiguration": {File: testIllustBackgroundConfigurationFile, Hash: "ic"},
 		},
 	}
 	server.Level.Items = append(server.Level.Items, u.levelItem(sonolusserver.Context{}, level))
@@ -112,7 +117,7 @@ func TestIllustBackgroundItem(t *testing.T) {
 	bg := list.Items[0].UseBackground
 	if bg.UseDefault || bg.Item.Name != "illustbg1-illust-background" ||
 		bg.Item.Image.URL != "/api/levels/illustbg1/illust-background.png" || bg.Item.Image.Hash != "i" ||
-		bg.Item.Data.URL != "/api/levels/illustbg1/"+illustBackgroundDataFile || bg.Item.Configuration.Hash != "ic" {
+		bg.Item.Data.URL != "/api/levels/illustbg1/"+testIllustBackgroundDataFile || bg.Item.Configuration.Hash != "ic" {
 		t.Errorf("background %+v", bg)
 	}
 

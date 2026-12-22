@@ -40,8 +40,8 @@ type contentConfig struct {
 	PackVersions  map[string]string // active pack version tags by kind
 }
 
-// activeContent is the active file that deploy/seed.sh writes
-// (/data/active.json): the engine and pack directories, relative to the file.
+// activeContent is the -active JSON file (e.g. /data/active.json): the
+// engine and pack directories, relative to the file.
 // The engine directory holds the engine's resources.json.
 type activeContent struct {
 	Engine string   `json:"engine"`
@@ -218,7 +218,7 @@ func itemNames[T sonolusserver.ItemModel](items []T) []string {
 
 // contentStatus is the -status-file: the sha256 of the active file content
 // being served and of the last one that failed to load, with its error. The
-// launcher (cmd/launcher) reads it to learn whether the server took an update.
+// An external supervisor reads it to learn whether devserver took an update.
 type contentStatus struct {
 	Loaded string    `json:"loaded"`
 	Failed string    `json:"failed,omitempty"`
@@ -250,8 +250,8 @@ func writeStatus(path string, status contentStatus) {
 }
 
 // watch reloads the content until ctx ends: on SIGHUP, and with an active
-// file whenever its content differs from the content being served (seed.sh
-// replaces it atomically; it is read every interval). A failed load keeps the
+// file whenever its content differs from the content being served (it should
+// be replaced atomically; it is read every interval). A failed load keeps the
 // current set and is not retried until the file changes again or SIGHUP.
 // Each load attempt is recorded in the status file.
 func (s *site) watch(ctx context.Context, config func() (contentConfig, []byte, error), loaded []byte, interval time.Duration, statusPath string) {

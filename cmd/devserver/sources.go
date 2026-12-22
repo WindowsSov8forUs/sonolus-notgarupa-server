@@ -10,7 +10,7 @@ import (
 
 // Level sources, as GarupaEditor separates them: official charts, Bestdori
 // community charts and the Ayachan test server, plus the levels uploaded
-// from GarupaEditor (uploads.go). Each source is its own Sonolus server at
+// from GarupaEditor via the center server (notgarupa.go). Each source is its own Sonolus server at
 // its path (a player adds e.g. https://host/official; the uploads are at the
 // root, https://host), with the shared resource packs and only that source's
 // levels (content.go).

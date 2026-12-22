@@ -3,8 +3,7 @@
 //
 // It loads every pack directory given with -pack (a sonolus-pack output with
 // db.json and repository/) and adds the engine built by `sonolus-go build`
-// from -dist, or the engine and packs that the -active file names (written by
-// deploy/seed.sh). Each level source (notgarupa, official, bestdori, test) is
+// from -dist, or the engine and packs that the -active file names. Each level source (notgarupa, official, bestdori, test) is
 // its own Sonolus server at /<source> (sources.go); no level is stored
 // locally: uploaded levels come from the center server (-center, notgarupa.go),
 // the official and community levels from Bestdori (official.go, community.go),
@@ -49,11 +48,11 @@ func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	dist := flag.String("dist", "../sonolus-notgarupa-engine/dist/ex-garupa", "engine directory written by sonolus-go build")
 	resources := flag.String("resources", "../sonolus-notgarupa-engine/resources.json", "the engine's resource name list; loaded items are checked against it (empty skips the check)")
-	active := flag.String("active", "", "active file written by deploy/seed.sh (engine and pack directories); replaces -dist, -resources and -pack and is reloaded when it changes")
+	active := flag.String("active", "", "active JSON file (engine and pack directories); replaces -dist, -resources and -pack and is reloaded when it changes")
 	activeInterval := flag.Duration("active-interval", 5*time.Second, "how often the -active file is read")
 	statusFile := flag.String("status-file", "", "file recording each content load (the sha256 of the active file served, the last failure)")
-	listenFD := flag.Int("listen-fd", 0, "serve on this inherited listening socket instead of -addr (cmd/launcher)")
-	readyFD := flag.Int("ready-fd", 0, "write \"ready\" to this inherited file once serving (cmd/launcher)")
+	listenFD := flag.Int("listen-fd", 0, "serve on this inherited listening socket instead of -addr")
+	readyFD := flag.Int("ready-fd", 0, "write \"ready\" to this inherited file once serving")
 	name := flag.String("name", "ex-garupa", "engine item name")
 	skin := flag.String("skin", "garupa-skin00-skin00-skin00", "skin item name used by the engine")
 	background := flag.String("background", "garupa-skin00", "background item name used by the engine")
@@ -136,11 +135,10 @@ func main() {
 		log.Printf("shutting down")
 		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		// SIGTERM (docker stop, or the launcher once the next devserver
-		// serves) stops accepting first and answers the connections already
+		// SIGTERM stops accepting first and answers the connections already
 		// accepted: Shutdown would close a connection whose request it reads
-		// only after it began, unanswered. The launcher's socket stays open
-		// for the next devserver.
+		// only after it began, unanswered. Any inherited listening socket stays
+		// open in the supervisor for the next devserver.
 		listener.Close()
 		<-served
 		conns.wait(shutdown)
