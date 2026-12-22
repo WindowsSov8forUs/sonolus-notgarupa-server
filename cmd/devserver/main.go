@@ -65,7 +65,7 @@ func main() {
 	testTTL := flag.Duration("test-cache-ttl", 24*time.Hour, "remove /test cache files unused for this long")
 	center := flag.String("center", "", "base URL of the center notgarupa-server for uploaded levels (empty lists no levels)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Var(&packs, "pack", "pack directory (repeatable; or comma-separated in NOTGARUPA_PACK)")
+	flag.Var(&packs, "pack", "sonolus pack directory to load (repeatable; "+envName("pack")+" is a comma-separated list)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(buildVersion)
@@ -73,9 +73,6 @@ func main() {
 	}
 	if err := applyEnv(flag.CommandLine); err != nil {
 		log.Fatal(err)
-	}
-	if *active == "" && len(packs) == 0 {
-		packs = packList{"../sonolus-notgarupa-skin-generator/dist"}
 	}
 	gin.SetMode(gin.ReleaseMode)
 	names := engineNames{Name: *name, Skin: *skin, Background: *background, Effect: *effect, Particle: *particle}
