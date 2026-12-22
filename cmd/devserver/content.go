@@ -217,7 +217,7 @@ func itemNames[T sonolusserver.ItemModel](items []T) []string {
 }
 
 // contentStatus is the -status-file: the sha256 of the active file content
-// being served and of the last one that failed to load, with its error. The
+// being served and of the last one that failed to load, with its error.
 // An external supervisor reads it to learn whether devserver took an update.
 type contentStatus struct {
 	Loaded string    `json:"loaded"`
