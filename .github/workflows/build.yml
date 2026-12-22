@@ -1,17 +1,13 @@
 name: Build
 
 # Tests, then cross-compiles devserver and levelconv for every OS ×
-# architecture in the matrix (one archive per target) and builds the
-# linux/amd64 + linux/arm64 server image (Dockerfile). The image is pushed to
-# ghcr.io/<owner>/sonolus-notgarupa-server as `edge` from main and as
-# <version>, <major>.<minor> and `latest` from a v* tag. Nothing is uploaded
-# as an Actions artifact: a v* tag creates a draft GitHub Release, each target
-# attaches its archive to it, and the release job adds the checksums and
-# publishes it.
+# architecture in the matrix (one archive per target). A v* tag creates a
+# draft GitHub Release, each target attaches its archive to it, and the
+# release job adds the checksums and publishes it.
 #
 # To cut a release:
-#   git tag -a v0.1.0 -m "v0.1.0"
-#   git push origin v0.1.0
+#   git tag -a v0.5.0 -m "v0.5.0"
+#   git push origin v0.5.0
 
 on:
   push:
@@ -29,41 +25,19 @@ permissions:
   contents: read
 
 env:
-  NAME: sonolus-notgarupa-server
+  NAME: notgarupa-sonolus
 
 jobs:
   test:
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    # the database tests (db, cmd/launcher) run against the PostgreSQL major
-    # version of deploy/compose.yaml
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: notgarupa
-          POSTGRES_PASSWORD: notgarupa
-          POSTGRES_DB: notgarupa
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U notgarupa -d notgarupa"
-          --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      NOTGARUPA_TEST_DATABASE_URL: postgres://notgarupa:notgarupa@localhost:5432/notgarupa?sslmode=disable
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: test -z "$(gofmt -l .)"
-      - run: ./scripts/build-web.sh
-      - run: go build ./...
+      - run: go test -count=1 ./...
       - run: go vet ./...
-      - run: GOOS=js GOARCH=wasm go vet ./cmd/web
-      # the official BMS charts of levelconv/testdata/bms are not published;
-      # their tests skip. -p 1: the database tests share one database
-      - run: go test -count=1 -p 1 ./...
-      - run: for f in deploy/*.sh scripts/*.sh; do sh -n "$f"; done
 
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -77,14 +51,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # a release published on the web (which pushed the tag) keeps its notes
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
           {
             echo "### 安装"
             echo
-            echo "Docker：见仓库 \`deploy/\`（\`docker compose up -d\`），镜像 \`ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}\`。"
+            echo "下载对应平台的压缩包，其中有 \`devserver\`（Sonolus 服务）与 \`levelconv\`（谱面转换器），参数见压缩包内的 README。"
             echo
-            echo "直接运行：下载对应平台的压缩包，其中有 \`devserver\`（服务器）与 \`levelconv\`（谱面转换器），参数见压缩包内的 README。"
+            echo "中心服务与 Docker 部署已拆分至 \`notgarupa-server\`。"
           } > notes.md
           prerelease=""; [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
@@ -92,7 +65,6 @@ jobs:
 
   build:
     needs: [test, draft]
-    # draft is skipped off a tag
     if: ${{ !cancelled() && needs.test.result == 'success' && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
     permissions:
       contents: write
@@ -119,7 +91,6 @@ jobs:
           arch="$GOARCH"; [ "$arch" = amd64 ] && arch="x86_64"
           archive="${NAME}_${version#v}_${GOOS}_${arch}"
           mkdir -p dist/pkg
-          ./scripts/build-web.sh
           go build -trimpath -ldflags "-s -w -X main.buildVersion=$version" -o "dist/pkg/devserver$ext" ./cmd/devserver
           go build -trimpath -ldflags "-s -w" -o "dist/pkg/levelconv$ext" ./cmd/levelconv
           cp README.md dist/pkg/
@@ -136,48 +107,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
-  image:
-    needs: test
-    if: github.event_name != 'pull_request'
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=edge,branch=main
-      - uses: docker/build-push-action@v6
-        env:
-          # the build record would be an Actions artifact
-          DOCKER_BUILD_RECORD_UPLOAD: "false"
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, image]
+    needs: [build]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

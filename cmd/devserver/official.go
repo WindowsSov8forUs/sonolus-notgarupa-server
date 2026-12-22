@@ -2,11 +2,9 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log"
 	"math"
@@ -297,7 +295,7 @@ func (o *official) resource(ctx context.Context, l *officialLevel, kind string) 
 		if err != nil {
 			return nil, fmt.Errorf("%s: level data: %w", l.name, err)
 		}
-		return gzipJSON(data)
+		return levelconv.GzipJSON(data)
 	})
 }
 
@@ -308,7 +306,7 @@ func (o *official) prepare(ctx context.Context, l *officialLevel) error {
 	if err != nil {
 		return err
 	}
-	if habahiroData(data) {
+	if levelconv.HabahiroData(data) {
 		habahiroLevels.Store(l.name, true)
 	}
 	if _, err := o.resource(ctx, l, "cover"); err != nil {
@@ -322,28 +320,6 @@ func (o *official) prepare(ctx context.Context, l *officialLevel) error {
 		}()
 	}
 	return nil
-}
-
-// habahiroData reports a #HABAHIRO chart from gzipped level data.
-func habahiroData(gz []byte) bool {
-	r, err := gzip.NewReader(bytes.NewReader(gz))
-	if err != nil {
-		return false
-	}
-	var level levelconv.LevelData
-	if json.NewDecoder(r).Decode(&level) != nil {
-		return false
-	}
-	for _, e := range level.Entities {
-		if e.Archetype == "Initialization" {
-			for _, d := range e.Data {
-				if d.Name == "habahiro" && d.Value != 0 {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // serveResource serves /garupa/{id}/{cover|bgm|preview} and

@@ -4,19 +4,21 @@
 // It loads every pack directory given with -pack (a sonolus-pack output with
 // db.json and repository/) and adds the engine built by `sonolus-go build`
 // from -dist, or the engine and packs that the -active file names (written by
-// deploy/seed.sh). Each level source (official, bestdori, test) is its own
-// Sonolus server at /<source> (sources.go); no level is stored locally: the
-// official and community levels come from Bestdori (official.go,
-// community.go), the test levels from the Ayachan test server (test.go).
+// deploy/seed.sh). Each level source (notgarupa, official, bestdori, test) is
+// its own Sonolus server at /<source> (sources.go); no level is stored
+// locally: uploaded levels come from the center server (-center, notgarupa.go),
+// the official and community levels from Bestdori (official.go, community.go),
+// and the test levels from the Ayachan test server (test.go).
 // Packs with garupa-axes.json (skin and particle generators) get a
 // combination search (search.go). The engine and the packs are reloaded
 // without a restart on SIGHUP and when the active file changes (content.go).
 // Every flag can also be given as an environment variable (env.go); /healthz
-// answers once the server is up.
+// answers once the server is up; /internal/status reports the loaded content.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -29,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/notgarupa"
 	"github.com/gin-gonic/gin"
 )
 
@@ -61,57 +63,35 @@ func main() {
 	officialCache := flag.String("official-cache", ".cache/official", "cache directory of the Bestdori and Ayachan downloads and converted charts (/test uses its test/ subdirectory)")
 	officialTTL := flag.Duration("official-cache-ttl", 7*24*time.Hour, "remove /official and /bestdori cache files unused for this long")
 	testTTL := flag.Duration("test-cache-ttl", 24*time.Hour, "remove /test cache files unused for this long")
-	databaseURL := flag.String("database-url", "", "PostgreSQL connection string of the uploaded levels; empty uses the PG* variables when PGHOST is set")
-	uploadDir := flag.String("uploads", ".cache/uploads", "directory of the uploaded levels' files (by SHA-1)")
-	uploadKeys := flag.String("upload-keys", "", "comma-separated keys that GarupaEditor signs uploads with; empty disables uploads")
-	uploadBandwidth := flag.Int64("upload-bandwidth", 1<<20, "bytes per second one upload may use; with -upload-timeout it bounds the upload size")
-	uploadTimeout := flag.Duration("upload-timeout", time.Minute, "how long one upload may take")
-	uploadInterval := flag.Duration("upload-interval", time.Minute, "a Bestdori account may start one upload per interval")
-	uploadConcurrency := flag.Int("upload-concurrency", 1, "uploads received at once")
-	uploadClientIP := flag.String("upload-client-ip", "", "request header with the client address behind a proxy (e.g. CF-Connecting-IP); empty uses the connection's")
-	uploadModeration := flag.String("upload-moderation", "auto", "auto publishes uploads; manual keeps them pending until reviewed (cmd/ngadmin)")
-	uploadMinClient := flag.String("upload-min-client-version", "", "the oldest GarupaEditor version that may upload (e.g. 0.4.0-alpha.9); empty accepts any version that signs uploads")
-	printVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Var(&packs, "pack", "sonolus pack directory to load (repeatable; "+envName("pack")+" is a comma-separated list)")
+	center := flag.String("center", "", "base URL of the center notgarupa-server for uploaded levels (empty lists no levels)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Var(&packs, "pack", "pack directory (repeatable; or comma-separated in NOTGARUPA_PACK)")
 	flag.Parse()
-	if *printVersion {
+	if *showVersion {
 		fmt.Println(buildVersion)
 		return
 	}
 	if err := applyEnv(flag.CommandLine); err != nil {
 		log.Fatal(err)
 	}
-
+	if *active == "" && len(packs) == 0 {
+		packs = packList{"../sonolus-notgarupa-skin-generator/dist"}
+	}
 	gin.SetMode(gin.ReleaseMode)
 	names := engineNames{Name: *name, Skin: *skin, Background: *background, Effect: *effect, Particle: *particle}
 	official, err := newOfficial(names.Name, *officialCache, *officialTTL)
 	if err != nil {
 		log.Fatalf("official: %v", err)
 	}
-	var keys [][]byte
-	for _, key := range strings.Split(*uploadKeys, ",") {
-		if key = strings.TrimSpace(key); key != "" {
-			keys = append(keys, []byte(key))
-		}
-	}
-	uploaded, err := newUploads(names.Name, uploadConfig{dir: *uploadDir, keys: keys, bandwidth: *uploadBandwidth,
-		timeout: *uploadTimeout, interval: *uploadInterval, concurrency: *uploadConcurrency,
-		clientIP: *uploadClientIP, moderation: *uploadModeration,
-		minClient: *uploadMinClient, accounts: bestdori.NewClient(*officialCache)})
-	if err != nil {
-		log.Fatalf("uploads: %v", err)
-	}
-	if *databaseURL != "" || os.Getenv("PGHOST") != "" {
-		uploaded.dbConfigured.Store(true)
-		go uploaded.connect(context.Background(), *databaseURL)
-	} else {
-		log.Printf("uploads: no database; the NotGarupa! server lists no levels")
+	uploaded := newCenterLevels(names.Name, *center)
+	if uploaded.center == "" {
+		log.Printf("notgarupa: no -center configured; the NotGarupa! server lists no levels")
 	}
 	s := &site{names: names, sources: map[string]levels{
 		"official":  official,                                                    // official charts from Bestdori (official.go)
 		"bestdori":  newCommunity(names.Name, *officialCache, *officialTTL),      // community charts from Bestdori (community.go)
 		"test":      newTest(names.Name, testCacheDir(*officialCache), *testTTL), // the Ayachan test server (test.go)
-		"notgarupa": uploaded,                                                    // levels uploaded from GarupaEditor (uploads.go)
+		"notgarupa": uploaded,                                                    // levels uploaded to center (notgarupa.go)
 	}}
 	config := func() (contentConfig, []byte, error) {
 		if *active != "" {
@@ -135,7 +115,7 @@ func main() {
 	}
 	writeStatus(*statusFile, contentStatus{Loaded: digest(loaded)})
 
-	mux := newMux(s, uploaded, *version)
+	mux := newMux(s, *version)
 
 	var listener net.Listener
 	if *listenFD > 0 {
@@ -185,14 +165,35 @@ func main() {
 	<-done
 }
 
-func newMux(s *site, u *uploads, sonolusVersion string) *http.ServeMux {
+func newMux(s *site, sonolusVersion string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok\n"))
 	})
-	registerWebRoutes(mux, s, u, sonolusVersion)
+	mux.HandleFunc("GET /internal/status", func(w http.ResponseWriter, r *http.Request) {
+		serveInternalStatus(w, s, sonolusVersion)
+	})
 	mux.Handle("/", s)
 	return mux
+}
+
+func serveInternalStatus(w http.ResponseWriter, s *site, sonolusVersion string) {
+	engineVersion := ""
+	packs := map[string]string{}
+	if cs := s.current.Load(); cs != nil {
+		engineVersion = cs.config.EngineVersion
+		for k, v := range cs.config.PackVersions {
+			packs[k] = v
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	json.NewEncoder(w).Encode(notgarupa.SonolusStatus{
+		ServerVersion:  buildVersion,
+		SonolusVersion: sonolusVersion,
+		EngineVersion:  engineVersion,
+		Packs:          packs,
+	})
 }
 
 // connTracker follows the connections that have a request to read or answer

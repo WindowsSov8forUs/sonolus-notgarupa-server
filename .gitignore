@@ -3,9 +3,3 @@
 /levelconv/testdata/bms/
 # devserver's default cache directory
 /.cache/
-# a local deployment made from deploy/
-/deploy/data/
-/deploy/pgdata/
-/deploy/.env
-# built web frontend embedded by cmd/devserver
-/cmd/devserver/webdist/

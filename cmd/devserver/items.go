@@ -1,9 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -82,20 +79,4 @@ func addEngine(server *sonolusserver.Sonolus, dist string, names engineNames) (s
 	item.Thumbnail = server.AddBytes(engineThumbnailPNG, "")
 	server.Engine.Items = append(server.Engine.Items, sonolusserver.EngineItemModel{DatabaseEngineItem: item})
 	return item.Name, files, nil
-}
-
-func gzipJSON(value any) ([]byte, error) {
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	var buffer bytes.Buffer
-	writer, _ := gzip.NewWriterLevel(&buffer, gzip.BestCompression)
-	if _, err := writer.Write(payload); err != nil {
-		return nil, err
-	}
-	if err := writer.Close(); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
 }

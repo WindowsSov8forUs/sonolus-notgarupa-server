@@ -14,6 +14,7 @@ import (
 	"github.com/WindowsSov8forUs/sonolus-core-go/core"
 	"github.com/WindowsSov8forUs/sonolus-core-go/crypto"
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/levelconv"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 	"github.com/gin-gonic/gin"
 )
@@ -30,7 +31,7 @@ var testNames = engineNames{Name: "ex-garupa", Skin: "s", Background: "b", Effec
 
 func gz(t *testing.T, v any) []byte {
 	t.Helper()
-	data, err := gzipJSON(v)
+	data, err := levelconv.GzipJSON(v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +211,85 @@ func TestReadActive(t *testing.T) {
 	}
 	if _, _, err := readActive(path); err == nil {
 		t.Error("an active file without packs must fail")
+	}
+}
+
+func TestInternalStatus(t *testing.T) {
+	dir := t.TempDir()
+	pack1 := filepath.Join(dir, "packs/skin/v0.1.0")
+	pack2 := filepath.Join(dir, "packs/skin/v0.2.0")
+	writePack(t, pack1, "A")
+	writePack(t, pack2, "A")
+	eng1 := filepath.Join(dir, "engine/v0.1.0")
+	eng2 := filepath.Join(dir, "engine/v0.2.0")
+	engBad := filepath.Join(dir, "engine/v0.3.0")
+	writeEngine(t, eng1, "one", "A")
+	writeEngine(t, eng2, "two", "A")
+	writeEngine(t, engBad, "three", "A", "B")
+
+	s := testSite()
+	if err := s.load(contentConfig{Dist: eng1, Resources: filepath.Join(eng1, "resources.json"), Packs: []string{pack1}, EngineVersion: "local", PackVersions: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux(s, "1.1.4")
+
+	readStatus := func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/internal/status", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("/internal/status: %d %s", w.Code, w.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	got := readStatus()
+	if got["serverVersion"] != buildVersion || got["sonolusVersion"] != "1.1.4" || got["engineVersion"] != "local" {
+		t.Errorf("local status = %#v", got)
+	}
+	if packs, ok := got["packs"].(map[string]any); !ok || len(packs) != 0 {
+		t.Errorf("local packs = %#v, want empty object", got["packs"])
+	}
+
+	activePath := filepath.Join(dir, "active.json")
+	writeActive := func(raw string) contentConfig {
+		t.Helper()
+		if err := os.WriteFile(activePath, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := readActive(activePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	if err := s.load(writeActive(`{"engine":"engine/v0.1.0","packs":["packs/skin/v0.1.0"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	v1 := readStatus()
+	if v1["engineVersion"] != "v0.1.0" || !reflect.DeepEqual(v1["packs"], map[string]any{"skin": "v0.1.0"}) {
+		t.Errorf("active v1 status = %#v", v1)
+	}
+
+	if err := s.load(writeActive(`{"engine":"engine/v0.2.0","packs":["packs/skin/v0.2.0"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	v2 := readStatus()
+	if v2["engineVersion"] != "v0.2.0" || !reflect.DeepEqual(v2["packs"], map[string]any{"skin": "v0.2.0"}) {
+		t.Errorf("active v2 status = %#v", v2)
+	}
+
+	// Rejected v0.3.0 must NOT be reported; v0.2.0 remains active.
+	if err := s.load(writeActive(`{"engine":"engine/v0.3.0","packs":["packs/skin/v0.2.0"]}`)); err == nil {
+		t.Fatal("expected v0.3.0 load failure")
+	}
+	afterFail := readStatus()
+	if afterFail["engineVersion"] != "v0.2.0" || !reflect.DeepEqual(afterFail["packs"], map[string]any{"skin": "v0.2.0"}) {
+		t.Errorf("after failed load status = %#v, want v0.2.0", afterFail)
 	}
 }

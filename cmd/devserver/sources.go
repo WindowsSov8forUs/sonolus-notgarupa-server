@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
-	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/internal/webshare"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/notgarupa"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
@@ -33,8 +33,8 @@ type levelSource struct {
 }
 
 var levelSources = func() []levelSource {
-	out := make([]levelSource, len(webshare.Sources))
-	for i, src := range webshare.Sources {
+	out := make([]levelSource, len(notgarupa.Sources))
+	for i, src := range notgarupa.Sources {
 		out[i] = levelSource{
 			key:   src.Key,
 			path:  src.Path,

@@ -22,6 +22,7 @@ import (
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/ayachan"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/levelconv"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/notgarupa"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
@@ -272,7 +273,7 @@ func (t *testServer) resource(ctx context.Context, l *ayachan.Level, kind string
 	if err != nil {
 		return nil, err
 	}
-	if kind == "data" && habahiroData(data) {
+	if kind == "data" && levelconv.HabahiroData(data) {
 		habahiroLevels.Store(testName(l.ID()), true)
 	}
 	return data, nil
@@ -338,7 +339,7 @@ func (t *testServer) serveResource(w http.ResponseWriter, r *http.Request) {
 	}
 	typ := "application/octet-stream"
 	if kind != "data" {
-		typ = mediaContentType(data)
+		typ = notgarupa.MediaContentType(data)
 	}
 	w.Header().Set("Content-Type", typ)
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))

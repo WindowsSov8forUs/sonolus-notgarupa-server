@@ -22,6 +22,7 @@ import (
 	"github.com/WindowsSov8forUs/sonolus-core-go/database"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/bestdori"
 	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/levelconv"
+	"github.com/WindowsSov8forUs/sonolus-notgarupa-server/notgarupa"
 	sonolusserver "github.com/WindowsSov8forUs/sonolus-server-go"
 )
 
@@ -421,7 +422,7 @@ func (c *community) levelData(ctx context.Context, p *bestdori.Post) ([]byte, er
 	c.mu.Lock()
 	c.data[p.ID] = rel
 	c.mu.Unlock()
-	if habahiroData(data) {
+	if levelconv.HabahiroData(data) {
 		habahiroLevels.Store(communityName(p.ID), true)
 	}
 	return data, nil
@@ -440,7 +441,7 @@ func convertBestdoriV2(chart []byte, opts levelconv.Options) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("level data: %w", err)
 	}
-	return gzipJSON(level)
+	return levelconv.GzipJSON(level)
 }
 
 // prepare makes a post playable: level data and cover now, the audio in the
@@ -499,7 +500,7 @@ func (c *community) serveResource(w http.ResponseWriter, r *http.Request) {
 	}
 	typ := "application/octet-stream"
 	if kind != "data" {
-		typ = mediaContentType(data)
+		typ = notgarupa.MediaContentType(data)
 	}
 	w.Header().Set("Content-Type", typ)
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
